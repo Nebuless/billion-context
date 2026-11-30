@@ -34,6 +34,7 @@ import {
     egressStateAppend,
     egressStateView,
     egressStateAt,
+    egressRebuildState,
     egressFork,
     egressFlowWalkBack,
     egressStateRead,
@@ -141,6 +142,51 @@ test("replay determinism: the five-op example from the proposal", () => {
         assert.equal(view[0].type, "summary");
         // replay twice → byte-identical
         assert.deepEqual(egressStateView(H.db, S), view);
+    } finally {
+        close(H);
+    }
+});
+
+test("system insert preserves raw input when the projection is rebuilt (#8057)", () => {
+    const H = open();
+    try {
+        const S = "sys-rebuild";
+        egressStateAppend(H.db, S, [
+            { type: "I", rid: 0, msgid: EGRESS_SYSTEM_MSGID, after: null, tokens: 0, typeTag: "system", sysIn: "raw A", bytes: "assembled A" },
+        ], 1_000);
+        egressRebuildState(H.db, S);
+        const row = H.db.prepare("SELECT bytes, sys_in FROM egress_state WHERE session_id = ? AND rid = 0").get(S) as { bytes: string; sys_in: string | null };
+        assert.equal(row.bytes, "assembled A");
+        assert.equal(row.sys_in, "raw A");
+    } finally {
+        close(H);
+    }
+});
+
+test("system updates at rid 0 replay through the full healthy prefix and preserve the last supplied input (#8057)", () => {
+    const H = open();
+    try {
+        const S = "sys-replay";
+        egressStateAppend(H.db, S, [
+            { type: "I", rid: 0, msgid: EGRESS_SYSTEM_MSGID, after: null, tokens: 0, typeTag: "system", sysIn: "raw A", bytes: "assembled A" },
+            { type: "I", rid: 1, msgid: "user", after: 0, tokens: 1, typeTag: "text", bytes: "hello" },
+        ], 1_000);
+        egressStateAppend(H.db, S, [
+            { type: "U", rid: 0, msgid: EGRESS_SYSTEM_MSGID, sysIn: "raw B", bytes: "assembled B" },
+            { type: "U", rid: 0, msgid: EGRESS_SYSTEM_MSGID, bytes: "assembled again" },
+        ], 2_000);
+        const live = egressStateView(H.db, S);
+        assert.deepEqual(egressStateAt(H.db, S, 4), live);
+        assert.deepEqual(egressFlowWalkBack(H.db, S), { seq: 4, view: live });
+        assert.equal(egressStateAt(H.db, S, 2)[0].sysIn, "raw A");
+        assert.deepEqual(egressRebuildState(H.db, S), live);
+        const row = H.db.prepare("SELECT bytes, sys_in, op_seq FROM egress_state WHERE session_id = ? AND rid = 0").get(S) as { bytes: string; sys_in: string | null; op_seq: number };
+        assert.equal(row.bytes, "assembled again");
+        assert.equal(row.sys_in, "raw B");
+        assert.equal(row.op_seq, 4);
+        plant(H, S, { type: "U", rid: 0, msgid: "user", bytes: "not the system" }, 5, 3_000);
+        assert.throws(() => egressStateAt(H.db, S, 5), EgressStateCorruptError);
+        assert.deepEqual(egressFlowWalkBack(H.db, S), { seq: 4, view: live });
     } finally {
         close(H);
     }
