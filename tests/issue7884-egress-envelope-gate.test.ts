@@ -19,16 +19,18 @@ import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { defaultConfig } from "acp-kernel";
+import { conversationSignalOpenai, openaiToCore } from "acp-kernel/wire";
 import { startServer } from "../src/server.ts";
 import type { ProxyOptions } from "../src/config.ts";
 import { SessionStore, _resetStoreForTest, _setStoreForTest } from "../src/persist.ts";
 import { _setForTest as setRegistryForTest } from "../src/registry.ts";
 import { setLogCapture } from "../src/logger.ts";
 import type { Ctx } from "../src/agent/pi.ts";
-import { _attachEnvelopeForTest } from "../src/agent/pi.ts";
+import { _attachEnvelopeForTest, stampPromptCacheKey } from "../src/agent/pi.ts";
+import { preferPromptCacheKeyIdentity } from "../src/session-id.ts";
 
 const MODEL = "gpt-test";
 process.env.BILI_TEST_FORCE_FULL_DDL = "1"; // mixed egress/legacy control DB
@@ -100,6 +102,129 @@ test("issue 7884 client: x_bili_env attaches only under the server's two-gate", 
     assert.equal(body!["x_bili_system"], "you are t");
     assert.ok(!("messages" in body!), "the vendor messages are stripped for the envelope body");
     assert.equal(body!["model"], MODEL);
+});
+
+function enableClientEnvelope(t: TestContext): void {
+    const saved = saveEnv();
+    const dir = mkdtempSync(join(tmpdir(), "envelope-preservation-"));
+    t.after(() => {
+        restoreEnv(saved);
+        rmSync(dir, { recursive: true, force: true });
+    });
+    for (const k of XDG_KEYS) process.env[k] = dir;
+    process.env.BILI_ROLLOUT_EGRESS_PLANE = "1";
+    process.env.BILI_ROLLOUT_PLUGIN_ENVELOPE = "1";
+}
+
+function envelopeCtx(sid: string): Ctx {
+    return {
+        model: { baseUrl: "http://127.0.0.1:9999/bili/https://upstream.example.com/v1" },
+        sessionManager: {
+            getSessionId: () => sid,
+            getBranch: () => [{ id: "u1", type: "message", message: { role: "user", content: "hi" } }],
+        },
+    } as unknown as Ctx;
+}
+
+test("envelope preserves omp body identity for separate sessions with identical prompts", (t) => {
+    enableClientEnvelope(t);
+    const payload = { model: MODEL, messages: [{ role: "user", content: "hi" }] };
+    const identities = ["omp-envelope-A", "omp-envelope-B"].map((sid) => {
+        const ctx = envelopeCtx(sid);
+        const stamped = stampPromptCacheKey({ payload }, ctx, "omp");
+        assert.ok(stamped, "omp stamps its body identity on a proxy-visible request");
+        const body = _attachEnvelopeForTest(stamped, ctx);
+        assert.ok(body);
+        assert.equal(body.prompt_cache_key, sid);
+        assert.ok(!("messages" in body));
+        // The minimal body has no messages to seed a unique fallback. The
+        // canonical server promotion must still bind it to the host session.
+        const identity = preferPromptCacheKeyIdentity(
+            {
+                value: conversationSignalOpenai({ model: MODEL, messages: [] }),
+                source: "content-fingerprint", clientProvided: false,
+            }, body,
+        );
+        assert.equal(identity?.source, "prompt-cache-key");
+        assert.equal(identity?.value, sid);
+        return identity?.value;
+    });
+    assert.notEqual(identities[0], identities[1]);
+    assert.ok(!("prompt_cache_key" in payload), "the source body stays unchanged");
+});
+
+test("envelope hoists the complete leading system/developer run with legacy separators", (t) => {
+    enableClientEnvelope(t);
+    const cases = [
+        [{ role: "system", content: "base policy" }, { role: "developer", content: "required instruction" }],
+        [
+            { role: "developer", content: [{ type: "text", text: "first part" }, { type: "text", text: "second part" }] },
+            { role: "system", content: "middle policy" },
+            { role: "developer", content: [{ type: "text", text: "last instruction" }] },
+        ],
+        [{ role: "system", content: "" }, { role: "developer", content: "required instruction" }],
+        [],
+    ];
+    for (const [i, leading] of cases.entries()) {
+        const payload = { model: MODEL, messages: [...leading, { role: "user", content: "hi" }] };
+        const original = structuredClone(payload);
+        const body = _attachEnvelopeForTest(payload, envelopeCtx(`envelope-system-${i}`));
+        assert.ok(body, `case ${i} attaches`);
+        const expected = openaiToCore(payload as Parameters<typeof openaiToCore>[0]).systemText;
+        assert.equal(body.x_bili_system, leading.length > 0 ? expected : undefined, `case ${i}`);
+        assert.deepEqual((body.x_bili_env as { entries: unknown[] }).entries, [
+            { id: "u1", msg: { role: "user", content: "hi" } },
+        ]);
+        assert.deepEqual(payload, original, "hoisting does not mutate the full body");
+    }
+});
+
+test("envelope falls back when any leading instruction has non-text content", (t) => {
+    enableClientEnvelope(t);
+    const payload = {
+        model: MODEL,
+        messages: [
+            { role: "system", content: "base policy" },
+            { role: "developer", content: [{ type: "text", text: "required instruction" }, { type: "image_url", image_url: { url: "https://example.com/policy.png" } }] },
+            { role: "user", content: "hi" },
+        ],
+    };
+    const original = structuredClone(payload);
+    assert.equal(_attachEnvelopeForTest(payload, envelopeCtx("envelope-exotic-system")), undefined);
+    assert.deepEqual(payload, original, "legacy fallback retains every instruction byte");
+});
+
+test("envelope preserves provider reasoning controls, including disabled values", (t) => {
+    enableClientEnvelope(t);
+    const controls: Record<string, unknown>[] = [
+        { reasoning_effort: "high" },
+        { reasoning_effort: "none" },
+        { thinking: { type: "enabled", clear_thinking: false }, reasoning_effort: "high" },
+        { thinking: { type: "disabled" } },
+        { thinking: "high" },
+        { reasoning: { effort: "high" } },
+        { reasoning: { effort: "none" } },
+        { reasoning: { enabled: false } },
+        { enable_thinking: false },
+        { chat_template_kwargs: { enable_thinking: true, preserve_thinking: true } },
+        { chat_template_kwargs: { enable_thinking: false, thinking_budget: 0 } },
+    ];
+    for (const [i, settings] of controls.entries()) {
+        const payload = {
+            model: MODEL, stream: true, temperature: 0, max_completion_tokens: 2048,
+            ...settings, messages: [{ role: "user", content: "hi" }],
+            biliMsgIds: ["u1"], // the envelope carries ids itself
+        };
+        const body = _attachEnvelopeForTest(payload, envelopeCtx(`envelope-reasoning-${i}`));
+        assert.ok(body, `case ${i} attaches`);
+        for (const [key, value] of Object.entries(settings)) {
+            assert.deepEqual(body[key], value, `case ${i}: ${key} survives`);
+        }
+        assert.equal(body.temperature, 0);
+        assert.equal(body.max_completion_tokens, 2048);
+        assert.ok(!("messages" in body));
+        assert.ok(!("biliMsgIds" in body));
+    }
 });
 
 // 2. SERVER — a stale client's envelope-only body is rejected loudly (400)

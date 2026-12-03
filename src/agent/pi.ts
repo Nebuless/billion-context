@@ -761,7 +761,7 @@ function attachEnvelope(payload: Record<string, unknown>, ctx: Ctx): Record<stri
     }
     // The conversation now lives in env + the server's ledger; the vendor
     // messages array is dead weight (and would leak client bytes into the
-    // request). Keep only the scalars the upstream call still needs.
+    // request). Keep the request settings and host identity outside it.
     const body: Record<string, unknown> = {};
     for (const k of MINIMAL_BODY_KEYS) {
         if (k in payload) body[k] = payload[k];
@@ -773,9 +773,11 @@ function attachEnvelope(payload: Record<string, unknown>, ctx: Ctx): Record<stri
 
 export { attachEnvelope as _attachEnvelopeForTest };
 
-// Vendor keys a minimal envelope body keeps (upstream-call scalars + the
-// model's capability surface). Everything else — messages, reasoning_* —
-// is dropped: the envelope + the server ledger own the conversation.
+// Vendor keys a minimal envelope body keeps (upstream-call settings + the
+// model's capability surface). Conversation messages live in the envelope;
+// provider reasoning controls are request settings and must travel each turn.
+// prompt_cache_key is also omp's session identity carrier: omp has no
+// before_provider_headers hook to stamp a stronger conversation header.
 // tools / tool_choice / parallel_tool_calls ARE host state, not
 // conversation (v5 ruling 2026-11-30 — an agentic turn is dead without the
 // tool schemas, same justification as x_bili_system).
@@ -793,6 +795,12 @@ const MINIMAL_BODY_KEYS = [
     "seed",
     "n",
     "user",
+    "prompt_cache_key",
+    "reasoning_effort",
+    "reasoning",
+    "thinking",
+    "enable_thinking",
+    "chat_template_kwargs",
     "logit_bias",
     "response_format",
     "tools",
@@ -800,25 +808,29 @@ const MINIMAL_BODY_KEYS = [
     "parallel_tool_calls",
 ] as const;
 
-// The leading system/developer block as plain text (string content, or a
-// pure-text parts array). undefined = no system block. "" = an exotic
+// The entire leading system/developer run as plain text (string content, or
+// pure-text parts arrays), with the same separators as openaiToCore.
+// undefined = no system block. "" = an empty or exotic
 // system (tool-bearing etc.) the minimal body can't carry — the caller
 // then keeps the full body.
 function extractSystemContent(payload: Record<string, unknown>): string | undefined {
     const msgs = payload["messages"];
     if (!Array.isArray(msgs)) return undefined;
+    const systemParts: string[] = [];
     for (const m of msgs as Record<string, unknown>[]) {
         if (m === null || typeof m !== "object" || Array.isArray(m)) continue;
         const role = m["role"];
         if (role !== "system" && role !== "developer") break; // leading block only
         const c = m["content"];
-        if (typeof c === "string") return c;
-        if (Array.isArray(c) && c.length > 0 && c.every((p) => p !== null && typeof p === "object" && !Array.isArray(p) && (p as Record<string, unknown>)["type"] === "text" && typeof (p as Record<string, unknown>)["text"] === "string")) {
-            return (c as Record<string, unknown>[]).map((p) => p["text"] as string).join("");
+        if (typeof c === "string") {
+            systemParts.push(c);
+        } else if (Array.isArray(c) && c.length > 0 && c.every((p) => p !== null && typeof p === "object" && !Array.isArray(p) && (p as Record<string, unknown>)["type"] === "text" && typeof (p as Record<string, unknown>)["text"] === "string")) {
+            systemParts.push((c as Record<string, unknown>[]).map((p) => p["text"] as string).join("\n"));
+        } else {
+            return "";
         }
-        return "";
     }
-    return undefined;
+    return systemParts.length > 0 ? systemParts.join("\n\n") : undefined;
 }
 
 /** Record (or reset) the ack from a response. Only consulted for the sid
