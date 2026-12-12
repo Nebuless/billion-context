@@ -106,3 +106,49 @@ function identityInputOf(raw: string): string {
 export function identityOfStoredContent(content: string): string {
     return sha256Hex(identityInputOf(content));
 }
+
+interface SessionIdentitySource {
+    id: string;
+    createdAt: number;
+    lastSeen: number;
+    meta?: {
+        protocol?: unknown;
+        label?: unknown;
+        title?: unknown;
+        hostTitle?: unknown;
+        upstreamOrigin?: unknown;
+    } | null;
+    metadata?: Record<string, unknown> | null;
+}
+
+export interface SessionIdentityColumns {
+    sessionId: string;
+    parentSessionId: string | null;
+    protocol: string | null;
+    label: string | null;
+    title: string | null;
+    hostTitle: string | null;
+    namespace: string;
+    origin: string | null;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export function deriveSessionIdentityColumns(session: SessionIdentitySource): SessionIdentityColumns {
+    const meta = session.meta;
+    const metadata = session.metadata;
+    const rawParent = metadata?.derivedFromSessionId;
+    const rawAgent = metadata?.pluginAgent;
+    return {
+        sessionId: session.id,
+        parentSessionId: typeof rawParent === "string" && rawParent.length > 0 ? rawParent : null,
+        protocol: typeof meta?.protocol === "string" ? meta.protocol : null,
+        label: typeof meta?.label === "string" ? meta.label : null,
+        title: typeof meta?.title === "string" ? meta.title : null,
+        hostTitle: typeof meta?.hostTitle === "string" ? meta.hostTitle : null,
+        namespace: typeof rawAgent === "string" && rawAgent.length > 0 ? rawAgent : "proxy",
+        origin: typeof meta?.upstreamOrigin === "string" ? meta.upstreamOrigin : null,
+        createdAt: session.createdAt,
+        updatedAt: session.lastSeen,
+    };
+}

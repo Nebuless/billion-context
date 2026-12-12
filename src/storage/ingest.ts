@@ -31,7 +31,7 @@ import { refToIndex } from "../../kernel/src/refs.js";
 import { sha256Hex, type BlockRow, type CcrEntryRow, type IngestSessionInput, type MessageRow, type RefRow, type SessionRow } from "./store.js";
 import { CcrLedgerRow, hydrateSlimCcrStore, isEmptyStateValue, slimCcrEnvelope, splitKstate } from "./slim.js";
 import { log as loggerLog } from "../logger.js";
-import { splitMediaContent, identityOfStoredContent } from "./identity.js";
+import { deriveSessionIdentityColumns, splitMediaContent, identityOfStoredContent } from "./identity.js";
 
 /**
  * Field order of the hydration merge output — DERIVED from mergeState itself
@@ -634,28 +634,9 @@ function finishPlan(
     const { column: kstateColumn, rows: stateFields } = splitKstate(MERGE_STATE_FIELDS, kstateRaw);
 
     const sessionRow: SessionRow = {
-        sessionId: session.id,
-        // #4390: fork lineage into the unified row — the envelope's
-        // metadata.derivedFromSessionId (written by handle.ts at fork time)
-        // used to be the ONLY carrier; envelope loss orphaned the family.
-        parentSessionId: typeof session.metadata.derivedFromSessionId === "string" && session.metadata.derivedFromSessionId.length > 0
-            ? session.metadata.derivedFromSessionId
-            : null,
+        ...deriveSessionIdentityColumns(session),
         forkPointSeq: null,
-        protocol: typeof session.meta.protocol === "string" ? session.meta.protocol : null,
-        label: typeof session.meta.label === "string" ? session.meta.label : null,
-        title: typeof session.meta.title === "string" ? session.meta.title : null,
-        hostTitle: typeof session.meta.hostTitle === "string" ? session.meta.hostTitle : null,
-        // #2960: identity columns — the agent namespace that owns the
-        // conversation and the upstream origin the JSON shard was written
-        // under. Descriptive here; R2.1 promotes them into the row key.
-        namespace: typeof session.metadata.pluginAgent === "string" && session.metadata.pluginAgent
-            ? session.metadata.pluginAgent
-            : "proxy",
-        origin: typeof session.meta.upstreamOrigin === "string" ? session.meta.upstreamOrigin : null,
         status: "active",
-        createdAt: session.createdAt,
-        updatedAt: session.lastSeen,
         orphansJson,
         nextBlockId: session.state.nextBlockId,
         nextRunId: session.state.nextRunId,
