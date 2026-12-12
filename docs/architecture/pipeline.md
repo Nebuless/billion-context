@@ -31,7 +31,7 @@ Every model-traffic request that reaches the proxy passes through this module: i
 
 ## Key entries
 
-`src/server/handle.ts` (triage) · `src/server/prepare-*.ts` (per-wire request prep) · `src/marker/` (inbound tag strip) · `src/loop/` (unified core + adapters) · `src/server/stream-*.ts` (per-wire egress) · `src/egress-transforms.ts` (user egress body-rewrite plugins, #6003) · `src/server/preflight.ts` · `src/server/exit-matrix.ts`
+`src/server/handle.ts` (phased request pipeline: admission/route-triage, session-binding, lane-diverts, turn-prepare-and-forward) · `src/server/{http-io,wire-routing,wire-scrub,outbound-budget,reasoning-pair-guards,nudge-decide,prepared-types}.ts` (shared server pipeline helpers) · `src/server/prepare-*.ts` (per-wire request prep) · `src/marker/` (inbound tag strip) · `src/loop/` (unified core + adapters) · `src/server/stream-*.ts` (per-wire egress) · `src/egress-transforms.ts` (user egress body-rewrite plugins, #6003) · `src/server/preflight.ts` · `src/server/exit-matrix.ts`
 
 ## Related
 

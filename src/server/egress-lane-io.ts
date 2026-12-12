@@ -45,6 +45,7 @@
 // are owned by the caller.
 
 import { recoverEgressBase, recordEgressTurn, EgressAuthorityRejectError, EGRESS_SYSTEM_MSGID, sanitizeEgressIdentityMetadata, buildEgressViewRows, EgressIdentityFaultError, EgressInvariantFaultError, type EgressIdentityInput, type EgressOpLogStore } from "../storage/egress-record.js";
+import { deriveSessionIdentityColumns } from "../storage/identity.js";
 import type { EgressBlockLedgerInput } from "../storage/egress-block.js";
 import { EgressConcurrentWriteError, diffEgressView } from "../storage/egress-state.js";
 import { EnvelopeRejectError } from "./envelope.js";
@@ -161,34 +162,21 @@ export function egressBlockLedgerFor(session: Session): EgressBlockLedgerInput |
  *  (KDD #25). Extracted so the title-refresh re-upsert after deriveTitle
  *  (prepare-openai.ts) rebuilds the row with the freshly derived title instead
  *  of the pre-derive null that resolveEgressAuthority stored on a fresh
- *  session. The mapping must not drift from the ingest session-row mapping
- *  (src/storage/ingest.ts:627-655). */
+ *  session. Uses the shared deriveSessionIdentityColumns mapping. */
 export function buildEgressIdentityInput(session: Session): EgressIdentityInput {
+    const identity = deriveSessionIdentityColumns(session);
     return {
-        sessionId: session.id,
-        parentSessionId:
-            typeof session.metadata["derivedFromSessionId"] === "string" && session.metadata["derivedFromSessionId"] !== ""
-                ? session.metadata["derivedFromSessionId"] as string : null,
-        protocol: session.meta?.protocol ?? null,
-        label: session.meta?.label ?? null,
-        title: session.meta?.title ?? null,
-        hostTitle: session.meta?.hostTitle ?? null,
-        namespace:
-            typeof session.metadata["pluginAgent"] === "string" && session.metadata["pluginAgent"] !== ""
-                ? session.metadata["pluginAgent"] as string : "proxy",
-        origin: session.meta?.upstreamOrigin ?? null,
-        createdAt: session.createdAt,
-        updatedAt: session.lastSeen,
+        ...identity,
         // KDD #25: identity keys only — NEVER the raw session.meta bag
         // (it carries handle.ts's runtime keys: summaryInstructions = the
         // full multi-KB compress prompt, activePack, …). The typed fields
         // ride their own columns; verifyProjections cross-checks exactly
         // these four against meta_json.
         metaJson: JSON.stringify({
-            protocol: session.meta?.protocol ?? null,
-            label: session.meta?.label ?? null,
-            title: session.meta?.title ?? null,
-            hostTitle: session.meta?.hostTitle ?? null,
+            protocol: identity.protocol,
+            label: identity.label,
+            title: identity.title,
+            hostTitle: identity.hostTitle,
         }),
         // KDD #25: NEVER the full runtime bag — it can carry the #6947
         // turn-final reply stashes (handoffReply/handoffResponse, up to

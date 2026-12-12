@@ -214,7 +214,7 @@ export function estimateInputTokens(processedMessages: CoreMessage[], systemText
 // round-trips the signature faithfully), and no attribution happens unless a
 // real usage report AND at least one signed thinking block exist, so sessions
 // without hidden thinking are byte-for-byte unaffected.
-export interface ThinkingMassInput {
+interface ThinkingMassInput {
     /** Provider-measured previous-turn input total (session.stats.lastInputTokens). */
     providerInputTokens: number;
     /** True only for "usage"-provenance totals. Local estimates already exclude

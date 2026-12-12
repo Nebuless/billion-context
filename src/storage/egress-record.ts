@@ -680,9 +680,8 @@ export interface EgressOpLogStore {
     ensureEgressIdentity?(input: EgressIdentityInput): void;
 }
 
-/** Input to EgressOpLogStore.ensureEgressIdentity — the column mapping the
- *  lane seam derives from the live Session (mirrors the ingest session-row
- *  mapping in src/storage/ingest.ts:627-655 — the two must not drift). */
+/** Input to EgressOpLogStore.ensureEgressIdentity — derived from the live
+ *  Session via deriveSessionIdentityColumns (KDD #25). */
 export interface EgressIdentityInput {
     sessionId: string;
     /** parent_session_id: the point-fork origin (metadata.derivedFromSessionId); null otherwise. fork_point_seq is never written here (fork path only). */

@@ -31,7 +31,7 @@
 
 ## 主要エントリ
 
-`src/server/handle.ts` (トリアージ) · `src/server/prepare-*.ts` (ワイヤーごとのリクエスト準備) · `src/marker/` (受信タグストリップ) · `src/loop/` (統一コア + アダプタ) · `src/server/stream-*.ts` (ワイヤーごとの送信) · `src/egress-transforms.ts` (ユーザー送信ボディ書き換えプラグイン、#6003) · `src/server/preflight.ts` · `src/server/exit-matrix.ts`
+`src/server/handle.ts` (段階別リクエストパイプライン: 受付・ルート分類、セッション結合、レーン分岐、ターン準備・転送) · `src/server/{http-io,wire-routing,wire-scrub,outbound-budget,reasoning-pair-guards,nudge-decide,prepared-types}.ts` (共有サーバーパイプライン補助モジュール) · `src/server/prepare-*.ts` (ワイヤーごとのリクエスト準備) · `src/marker/` (受信タグストリップ) · `src/loop/` (統一コア + アダプタ) · `src/server/stream-*.ts` (ワイヤーごとの送信) · `src/egress-transforms.ts` (ユーザー送信ボディ書き換えプラグイン、#6003) · `src/server/preflight.ts` · `src/server/exit-matrix.ts`
 
 ## 関連
 

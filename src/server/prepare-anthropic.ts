@@ -8,7 +8,12 @@ import { captureThreadsTurn, estimateThreadsTokens, isThreadsBody, threadsReforg
 import type { CompressReasoningConfig } from "../reasoning-drop.js";
 import type { ProxyOptions } from "../config.js";
 import { pluginAgentHeader, reconcilePluginFoldCallIds } from "../plugin.js";
-import { applyReasoningDrop, dedupeAdjacentOutputConfig, diagNudge, diagTagSummary, deriveTitle, effectiveTokenCount, imageBillingFor, imageReserveFor, imageTokenCapFor, isAutoInjectedNotification, planReasoningDrop, reapOrphansLogged, runNudgeDecision, stripKernelSummaries, warnAnthropicThinkingPairs, type Prepared } from "../server.js";
+import { dedupeAdjacentOutputConfig } from "../dedupe-adjacent-output-config.js";
+import { diagNudge, runNudgeDecision } from "./nudge-decide.js";
+import { effectiveTokenCount, imageBillingFor, imageReserveFor, imageTokenCapFor } from "./outbound-budget.js";
+import type { Prepared } from "./prepared-types.js";
+import { applyReasoningDrop, planReasoningDrop, warnAnthropicThinkingPairs } from "./reasoning-pair-guards.js";
+import { deriveTitle, diagTagSummary, isAutoInjectedNotification, reapOrphansLogged, stripKernelSummaries } from "./wire-scrub.js";
 import { isSubagentPrompt } from "../session-title.js";
 import { recordNudgeObservation } from "../context-analysis.js";
 import { buildDecisionPrompt, buildDirectiveText, consumeFallback, ladderMode, resolveDecisionRange, stripDecisionReasoningFields, type DecideConfig } from "../nudge-decide.js";

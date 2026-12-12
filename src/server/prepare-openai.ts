@@ -10,7 +10,11 @@ import { currentCalibrationFactor, hardenOpenaiAssistantContent, systemToUser } 
 import { conversationHeaderSource, resolveRelayAffinityPck } from "../session-id.js";
 import { MSG_IDS_BODY_FIELD, MSG_SEQS_BODY_FIELD, MSGID_MODE_HEADER, applyMsgSeqStamps, incomingSeqsOf, validateMsgSeqs, wirePinGroups } from "../msgid-pin.js";
 import { pluginAgentHeader, reconcilePluginFoldCallIds } from "../plugin.js";
-import { applyReasoningDrop, diagNudge, diagTagSummary, deriveTitle, effectiveTokenCount, imageBillingFor, imageReserveFor, imageTokenCapFor, isAutoInjectedNotification, planReasoningDrop, reapOrphansLogged, resolveKnownOutputCeiling, runNudgeDecision, stripKernelSummaries, warnDroppedOpenaiParts, warnReasoningPairs, type Prepared } from "../server.js";
+import { diagNudge, runNudgeDecision } from "./nudge-decide.js";
+import { effectiveTokenCount, imageReserveFor, resolveKnownOutputCeiling } from "./outbound-budget.js";
+import type { Prepared } from "./prepared-types.js";
+import { applyReasoningDrop, planReasoningDrop, warnReasoningPairs } from "./reasoning-pair-guards.js";
+import { deriveTitle, diagTagSummary, isAutoInjectedNotification, reapOrphansLogged, stripKernelSummaries, warnDroppedOpenaiParts } from "./wire-scrub.js";
 import { isSubagentPrompt } from "../session-title.js";
 import { recordNudgeObservation } from "../context-analysis.js";
 import { yieldToEventLoop } from "../yield-loop.js";

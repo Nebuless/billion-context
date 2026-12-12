@@ -31,7 +31,7 @@
 
 ## 关键入口
 
-`src/server/handle.ts`（分诊） · `src/server/prepare-*.ts`（按 wire 请求准备） · `src/marker/`（入站剥标签） · `src/loop/`（统一核心+适配器） · `src/server/stream-*.ts`（按 wire 出站） · `src/egress-transforms.ts`（用户出站体改写插件，#6003） · `src/server/preflight.ts` · `src/server/exit-matrix.ts`
+`src/server/handle.ts`（分阶段请求管道：接入与路由分诊、会话绑定、车道分流、回合准备与转发） · `src/server/{http-io,wire-routing,wire-scrub,outbound-budget,reasoning-pair-guards,nudge-decide,prepared-types}.ts`（共享服务端管道辅助模块） · `src/server/prepare-*.ts`（按 wire 请求准备） · `src/marker/`（入站剥标签） · `src/loop/`（统一核心+适配器） · `src/server/stream-*.ts`（按 wire 出站） · `src/egress-transforms.ts`（用户出站体改写插件，#6003） · `src/server/preflight.ts` · `src/server/exit-matrix.ts`
 
 ## 相关
 
