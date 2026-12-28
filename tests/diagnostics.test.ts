@@ -3,14 +3,25 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { listDiagnostics, pruneDiagnostics, recordDiagnostic } from "../src/diagnostics.js";
+import { listDiagnostics, pruneDiagnostics, recordDiagnostic, scrubDiagnosticText } from "../src/diagnostics.js";
 
 function mkTempRoot(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), "bili-diag-test-"));
 }
 
 describe("diagnostics store (A2 + B1)", () => {
-    it("persists redacted records into severity subdirectories and lists them", () => {
+    it("strips URL userinfo, query strings, secrets, and IPs BEFORE truncation", () => {
+        const raw =
+            "POST https://alice:supersecret@api.example.com/v1/models?key=AIzaSySecretKey12345&alt=sse " +
+            "Authorization: Bearer sk-ant-secret1234567890abcdef from 203.0.113.42 " +
+            "x".repeat(600);
+        const scrubbed = scrubDiagnosticText(raw, 256);
+        assert.ok(!scrubbed.includes("supersecret"), "URL password must be stripped");
+        assert.ok(!scrubbed.includes("AIzaSySecretKey12345"), "URL query key must be stripped before truncation");
+        assert.ok(!scrubbed.includes("sk-ant-secret1234567890abcdef"), "bearer token must be redacted");
+        assert.ok(!scrubbed.includes("203.0.113.42"), "public IP must be masked");
+        assert.ok(scrubbed.length <= 256);
+
         const rootDir = mkTempRoot();
         try {
             const res = recordDiagnostic(
@@ -24,7 +35,7 @@ describe("diagnostics store (A2 + B1)", () => {
                     sessionId: "sess-1",
                     upstreamStatus: 503,
                     deliveryState: "not_started",
-                    reason: "Authorization: Bearer sk-ant-secret1234567890abcdef from 203.0.113.42 failed",
+                    reason: raw,
                     nextAction: "retry later",
                 },
                 { rootDir },
@@ -32,10 +43,11 @@ describe("diagnostics store (A2 + B1)", () => {
             assert.equal(res.persisted, true);
             if (!res.persisted) return;
             assert.ok(res.path.includes(`${path.sep}errors${path.sep}`));
-
             const disk = fs.readFileSync(res.path, "utf8");
-            assert.ok(!disk.includes("sk-ant-secret1234567890abcdef"), "secret token must be redacted");
-            assert.ok(!disk.includes("203.0.113.42"), "public IP must be masked");
+            assert.ok(!disk.includes("supersecret"));
+            assert.ok(!disk.includes("AIzaSySecretKey12345"));
+            assert.ok(!disk.includes("sk-ant-secret1234567890abcdef"));
+            assert.ok(!disk.includes("203.0.113.42"));
 
             const summary = listDiagnostics({ rootDir });
             assert.equal(summary.retainedCount, 1);
@@ -46,13 +58,12 @@ describe("diagnostics store (A2 + B1)", () => {
         }
     });
 
-    it("enforces 7-day age expiry and shared global byte cap oldest-first across all severities", () => {
+    it("enforces 7-day age expiry, shared global byte cap oldest-first, and reaps abandoned .tmp files", () => {
         const rootDir = mkTempRoot();
         try {
             const dayMs = 24 * 60 * 60 * 1000;
             const t0 = Date.parse("2026-12-01T00:00:00.000Z");
 
-            // Write an old record (8 days before tNow)
             const oldRec = recordDiagnostic(
                 {
                     severity: "info",
@@ -68,7 +79,10 @@ describe("diagnostics store (A2 + B1)", () => {
             );
             assert.equal(oldRec.persisted, true);
 
-            // Write 2 recent records (error + warning) and then enforce a tight shared cap
+            // Plant an abandoned .tmp file from a dead PID
+            const staleTmp = path.join(rootDir, "errors", ".diag_abandoned.99999999.tmp");
+            fs.writeFileSync(staleTmp, "partial write", "utf8");
+
             const tNow = t0 + 8 * dayMs;
             const r1 = recordDiagnostic(
                 {
@@ -84,6 +98,7 @@ describe("diagnostics store (A2 + B1)", () => {
                 { rootDir, now: () => tNow },
             );
             assert.equal(r1.persisted, true);
+            assert.equal(fs.existsSync(staleTmp), false, "abandoned .tmp file from dead PID must be reaped");
 
             const r2 = recordDiagnostic(
                 {
@@ -101,7 +116,6 @@ describe("diagnostics store (A2 + B1)", () => {
             assert.equal(r2.persisted, true);
 
             const list = listDiagnostics({ rootDir, now: () => tNow + 1000 });
-            // Expired info record and older warning record must both be gone; newest error survives.
             assert.equal(list.retainedCount, 1);
             assert.equal(list.records[0]?.category, "e2");
             assert.ok(list.totalBytes <= 1200);
@@ -110,14 +124,18 @@ describe("diagnostics store (A2 + B1)", () => {
         }
     });
 
-    it("reclaims stale lock from dead PID but does NOT steal lock held by live PID", () => {
+    it("never steals lock from an aged live PID, reclaims dead PID lock, and reports lock failure on prune", () => {
         const rootDir = mkTempRoot();
         try {
             fs.mkdirSync(rootDir, { recursive: true });
             const lockPath = path.join(rootDir, ".lock");
 
-            // 1. Live PID lock (our own PID) with fresh timestamp -> must timeout cleanly without stealing.
-            fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), "utf8");
+            // 1. Aged live PID lock (our own PID, created 10 minutes ago) -> MUST NOT be stolen!
+            fs.writeFileSync(
+                lockPath,
+                JSON.stringify({ pid: process.pid, token: "live-owner", createdAt: Date.now() - 600_000 }),
+                "utf8",
+            );
             const blocked = recordDiagnostic(
                 {
                     severity: "error",
@@ -129,14 +147,21 @@ describe("diagnostics store (A2 + B1)", () => {
                     reason: "should fail with lock_timeout",
                     nextAction: "none",
                 },
-                { rootDir, lockWaitMs: 60, staleLockMs: 60_000 },
+                { rootDir, lockWaitMs: 50, staleLockMs: 1000 },
             );
             assert.equal(blocked.persisted, false);
             if (!blocked.persisted) assert.equal(blocked.reason, "lock_timeout");
-            assert.equal(fs.existsSync(lockPath), true, "live lock must not be deleted");
+            assert.equal(fs.existsSync(lockPath), true, "aged live lock must NOT be stolen");
 
-            // 2. Dead PID lock -> must be reclaimed and write succeeds.
-            fs.writeFileSync(lockPath, JSON.stringify({ pid: 99999999, createdAt: Date.now() }), "utf8");
+            const pruneBlocked = pruneDiagnostics({ rootDir, lockWaitMs: 40, staleLockMs: 1000 });
+            assert.equal(pruneBlocked.acquiredLock, false, "pruneDiagnostics must surface lock acquisition failure");
+
+            // 2. Dead PID lock -> reclaimed atomically via quarantine rename and write succeeds.
+            fs.writeFileSync(
+                lockPath,
+                JSON.stringify({ pid: 99999999, token: "dead-owner", createdAt: Date.now() }),
+                "utf8",
+            );
             const recovered = recordDiagnostic(
                 {
                     severity: "info",
@@ -154,6 +179,7 @@ describe("diagnostics store (A2 + B1)", () => {
             assert.equal(fs.existsSync(lockPath), false, "lock must be released after write");
 
             const pruned = pruneDiagnostics({ rootDir });
+            assert.equal(pruned.acquiredLock, true);
             assert.equal(pruned.remainingFiles, 1);
         } finally {
             fs.rmSync(rootDir, { recursive: true, force: true });

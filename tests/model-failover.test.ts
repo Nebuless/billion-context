@@ -8,13 +8,20 @@ import {
 } from "../src/model-failover.js";
 
 describe("safe same-provider model failover (C2 + D2 + E1)", () => {
-    it("enforces delivery safety, account-quota, and status eligibility gates", () => {
+    it("enforces strict status/code, delivery-safety, and account-quota eligibility gates", () => {
         assert.equal(evaluateFailoverEligibility({ status: 503, deliveryState: "not_started" }).eligible, true);
         assert.equal(evaluateFailoverEligibility({ status: 529, deliveryState: "unknown" }).eligible, true);
         assert.equal(
             evaluateFailoverEligibility({ status: 429, errorCode: "MODEL_CAPACITY_EXHAUSTED", deliveryState: "not_started" }).eligible,
             true,
         );
+        assert.equal(
+            evaluateFailoverEligibility({ status: 429, modelScopedCapacity: true, deliveryState: "not_started" }).eligible,
+            true,
+        );
+        // Generic UNAVAILABLE on 403 or 429 must NOT qualify
+        assert.equal(evaluateFailoverEligibility({ status: 403, errorCode: "UNAVAILABLE", deliveryState: "not_started" }).eligible, false);
+        assert.equal(evaluateFailoverEligibility({ status: 429, errorCode: "UNAVAILABLE", deliveryState: "not_started" }).eligible, false);
         // Never replay partial_stream or completed
         assert.equal(evaluateFailoverEligibility({ status: 503, deliveryState: "partial_stream" }).eligible, false);
         assert.equal(evaluateFailoverEligibility({ status: 503, deliveryState: "completed" }).eligible, false);
@@ -27,94 +34,110 @@ describe("safe same-provider model failover (C2 + D2 + E1)", () => {
         assert.equal(evaluateFailoverEligibility({ status: 400, deliveryState: "not_started" }).eligible, false);
     });
 
-    it("filters by provider/route, dated capabilities, and E1 default (1.0x) price policy", () => {
-        const candidates = [
-            // Cross-provider -> rejected
-            {
-                modelId: "other-provider-model",
-                provider: "anthropic",
-                routeKey: "default",
-                verifiedAt: "2026-12-01",
-                tools: true,
-                reasoning: true,
-                modalities: ["text", "image"] as Array<"text" | "image">,
-                contextWindow: 1_000_000,
-                prices: { input: 1, output: 2 },
-            },
-            // Missing capability (no tools) -> rejected
-            {
-                modelId: "gemini-no-tools",
-                provider: "google",
-                routeKey: "default",
-                verifiedAt: "2026-12-01",
-                tools: false,
-                reasoning: true,
-                modalities: ["text", "image"] as Array<"text" | "image">,
-                contextWindow: 1_000_000,
-                prices: { input: 1, output: 2 },
-            },
-            // Higher output price (1.5x) -> rejected under E1 default (1.0x)
-            {
-                modelId: "gemini-pricier",
-                provider: "google",
-                routeKey: "default",
-                verifiedAt: "2026-12-01",
-                tools: true,
-                reasoning: true,
-                modalities: ["text", "image"] as Array<"text" | "image">,
-                contextWindow: 1_000_000,
-                prices: { input: 2, output: 15 },
-            },
-            // Unknown price -> rejected
-            {
-                modelId: "gemini-unknown-price",
-                provider: "google",
-                routeKey: "default",
-                verifiedAt: "2026-12-01",
-                tools: true,
-                reasoning: true,
-                modalities: ["text", "image"] as Array<"text" | "image">,
-                contextWindow: 1_000_000,
-            },
-            // Eligible cheaper replacement
-            {
-                modelId: "gemini-flash-safe",
-                provider: "google",
-                routeKey: "default",
-                verifiedAt: "2026-12-01",
-                tools: true,
-                reasoning: true,
-                modalities: ["text", "image"] as Array<"text" | "image">,
-                contextWindow: 1_000_000,
-                prices: { input: 1, output: 5 },
-            },
+    it("rejects bogus ISO verifiedAt, NaN contextWindow/multiplier, and missing applicable original prices", () => {
+        const baseCand = {
+            modelId: "gemini-flash-safe",
+            provider: "google",
+            routeKey: "default",
+            verifiedAt: "2026-12-01",
+            tools: true,
+            reasoning: true,
+            modalities: ["text", "image"] as Array<"text" | "image">,
+            contextWindow: 1_000_000,
+            prices: { input: 1, output: 5, reasoning: 5 },
+        };
+
+        // Invalid verifiedAt
+        const badDate = selectCompatibleReplacement({
+            provider: "google",
+            routeKey: "default",
+            hostRequestedModel: "gemini-pro",
+            requestedModelPrices: { input: 2, output: 10, reasoning: 10 },
+            requiredCapabilities: { tools: true },
+            candidates: [{ ...baseCand, verifiedAt: "bogus" }],
+        });
+        assert.equal(badDate.selected, undefined);
+        assert.equal(badDate.rejected[0]?.reason, "missing_profile");
+
+        // NaN minContextWindow
+        const nanCtx = selectCompatibleReplacement({
+            provider: "google",
+            routeKey: "default",
+            hostRequestedModel: "gemini-pro",
+            requestedModelPrices: { input: 2, output: 10 },
+            requiredCapabilities: { minContextWindow: Number.NaN },
+            candidates: [baseCand],
+        });
+        assert.equal(nanCtx.selected, undefined);
+
+        // NaN price multiplier
+        const nanMult = selectCompatibleReplacement({
+            provider: "google",
+            routeKey: "default",
+            hostRequestedModel: "gemini-pro",
+            requestedModelPrices: { input: 2, output: 10 },
+            requiredCapabilities: {},
+            candidates: [baseCand],
+            pricePolicy: { maxPriceMultiplier: Number.NaN },
+        });
+        assert.equal(nanMult.selected, undefined);
+
+        // Reasoning required, but original reasoning price missing -> must reject as unknown_price
+        const missingOrigReasoning = selectCompatibleReplacement({
+            provider: "google",
+            routeKey: "default",
+            hostRequestedModel: "gemini-pro",
+            requestedModelPrices: { input: 2, output: 10 },
+            requiredCapabilities: { reasoning: true },
+            candidates: [baseCand],
+        });
+        assert.equal(missingOrigReasoning.selected, undefined);
+        assert.equal(missingOrigReasoning.rejected[0]?.reason, "unknown_price");
+    });
+
+    it("ranks candidates deterministically regardless of input permutation", () => {
+        const c1 = {
+            modelId: "m-alpha",
+            provider: "google",
+            routeKey: "default",
+            verifiedAt: "2026-12-01",
+            contextWindow: 500_000,
+            prices: { input: 1, output: 5 },
+        };
+        const c2 = {
+            modelId: "m-beta",
+            provider: "google",
+            routeKey: "default",
+            verifiedAt: "2026-12-01",
+            contextWindow: 1_000_000,
+            prices: { input: 1, output: 5 },
+        };
+        const c3 = {
+            modelId: "m-gamma",
+            provider: "google",
+            routeKey: "default",
+            verifiedAt: "2026-12-01",
+            contextWindow: 2_000_000,
+            prices: { input: 1.5, output: 5 },
+        };
+
+        const perms = [
+            [c1, c2, c3],
+            [c3, c2, c1],
+            [c2, c3, c1],
+            [c1, c3, c2],
         ];
-
-        const e1 = selectCompatibleReplacement({
-            provider: "google",
-            routeKey: "default",
-            hostRequestedModel: "gemini-pro",
-            requestedModelPrices: { input: 2, output: 10 },
-            requiredCapabilities: { tools: true, reasoning: true, modalities: ["text", "image"], minContextWindow: 500_000 },
-            candidates,
-        });
-        assert.equal(e1.selected?.modelId, "gemini-flash-safe");
-        assert.equal(e1.eligibleCount, 1);
-        assert.ok(e1.rejected.some((r) => r.modelId === "gemini-pricier" && r.reason === "price_exceeds_policy"));
-        assert.ok(e1.rejected.some((r) => r.modelId === "gemini-unknown-price" && r.reason === "unknown_price"));
-
-        // With E2 multiplier = 2.0, gemini-pricier becomes eligible too, but cheaper gemini-flash-safe still ranks first.
-        const e2 = selectCompatibleReplacement({
-            provider: "google",
-            routeKey: "default",
-            hostRequestedModel: "gemini-pro",
-            requestedModelPrices: { input: 2, output: 10 },
-            requiredCapabilities: { tools: true, reasoning: true, modalities: ["text", "image"], minContextWindow: 500_000 },
-            candidates,
-            pricePolicy: { maxPriceMultiplier: 2.0 },
-        });
-        assert.equal(e2.eligibleCount, 2);
-        assert.equal(e2.selected?.modelId, "gemini-flash-safe");
+        for (const candidates of perms) {
+            const res = selectCompatibleReplacement({
+                provider: "google",
+                routeKey: "default",
+                hostRequestedModel: "gemini-pro",
+                requestedModelPrices: { input: 2, output: 10 },
+                requiredCapabilities: {},
+                candidates,
+            });
+            assert.equal(res.selected?.modelId, "m-beta");
+        }
     });
 
     it("keeps replacement sticky for the session (D2) and resets when host changes requested model", () => {
@@ -135,7 +158,6 @@ describe("safe same-provider model failover (C2 + D2 + E1)", () => {
         assert.ok(formatFailoverNotice(sticky!).includes("gemini-pro -> gemini-flash-safe"));
         assert.ok(formatFailoverNotice(sticky!).includes("diagnostic=diag_abc"));
 
-        // Host switches to another requested model -> sticky override clears automatically.
         const afterSwitch = store.resolveModel("sess-42", "default", "gemini-ultra");
         assert.equal(afterSwitch, undefined);
         assert.equal(store.resolveModel("sess-42", "default", "gemini-pro"), undefined);

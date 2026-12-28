@@ -71,6 +71,8 @@ billion-context/
 │   ├── log-mask.ts               # Log safety: masks credentials/endpoints (#255)
 │   ├── version.ts                # Own version identity from package.json at runtime
 │   ├── doctor.ts                 # Read-only advisory evaluation against on-disk version (#1577)
+│   ├── diagnostics.ts            # Structured severity-bucketed diagnostics store (~/.bili/diagnostics/, lockfile + 7d/1GiB retention)
+│   ├── model-failover.ts         # Safe same-provider model failover discovery, pricing policy, and D2 session-sticky lifetime
 │   ├── discover.ts               # MITM domain auto-discovery from client configs
 │   ├── thirdparty-scan.ts        # Co-resident third-party compression plugin scan (#920)
 │   ├── conflict-watch.ts         # Per-session compression-conflict ledger (#1206)

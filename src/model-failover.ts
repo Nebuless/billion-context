@@ -5,11 +5,12 @@
  * - Same-provider & same-route only: never crosses providers or credentials.
  * - Delivery safety: never retries/fails over after partial_stream or completed delivery,
  *   and never fails over on account-wide quota exhaustion or generic 4xx client errors.
- * - Capability filtering (C2): every candidate requires a dated capability profile;
- *   unknown required capabilities are treated as ineligible.
+ * - Capability filtering (C2): every candidate requires a valid ISO-dated capability profile;
+ *   unknown/invalid required capabilities or NaN context windows are rejected.
  * - Price policy (E1 default): compared against the host-requested ORIGINAL model across
  *   all applicable unit-price categories (input, output, cacheRead, reasoning). Default
- *   maxPriceMultiplier = 1.0 (no higher unit prices). Unknown required price => ineligible.
+ *   maxPriceMultiplier = 1.0 (no higher unit prices). Missing/invalid price or NaN multiplier => ineligible.
+ * - Strictly transitive deterministic ranking (quantized ratio bucket -> contextWindow -> modelId).
  * - Session lifetime (D2): replacement sticks per (sessionId, routeKey) until the host
  *   changes its requested model or an explicit reset occurs.
  */
@@ -36,7 +37,7 @@ interface ModelCapabilityProfile {
     modelId: string;
     provider: string;
     routeKey: string;
-    verifiedAt: string; // ISO date or timestamp
+    verifiedAt: string; // ISO-8601 date or timestamp (YYYY-MM-DD...)
     available?: boolean;
     tools?: boolean;
     modalities?: Array<"text" | "image" | "audio" | "video" | "pdf">;
@@ -56,6 +57,8 @@ interface FailoverEligibilityInput {
     errorCode?: string;
     deliveryState: FailoverDeliveryState;
     isAccountQuota?: boolean;
+    /** Explicit positive signal that a 429 is scoped to the requested model's capacity, not account quota. */
+    modelScopedCapacity?: boolean;
 }
 
 interface FailoverEligibilityDecision {
@@ -111,14 +114,13 @@ interface SessionFailoverState {
 }
 
 const MAX_REJECTED_LIST = 16;
-const ELIGIBLE_UNAVAILABLE_CODES = new Set([
+const ISO_DATE_PREFIX = /^\d{4}-\d{2}-\d{2}(?:$|[T ]\d{2}:\d{2})/;
+const MODEL_CAPACITY_429_CODES = new Set([
     "model_unavailable",
     "model_overloaded",
     "overloaded_error",
-    "service_unavailable",
     "capacity_exhausted",
     "MODEL_CAPACITY_EXHAUSTED",
-    "UNAVAILABLE",
 ]);
 
 export function evaluateFailoverEligibility(input: FailoverEligibilityInput): FailoverEligibilityDecision {
@@ -128,28 +130,42 @@ export function evaluateFailoverEligibility(input: FailoverEligibilityInput): Fa
     if (input.isAccountQuota) {
         return { eligible: false, reason: "account_quota_exhausted" };
     }
+    // Explicit status-gated rules: 4xx (other than model-scoped 429) are NEVER eligible,
+    // regardless of upstream errorCode.
     if (input.status === 503 || input.status === 529) {
         return { eligible: true, reason: `upstream_http_${input.status}` };
     }
     if (input.status === 429) {
-        // Only model-scoped capacity/overload 429 is eligible; account quota already rejected above.
-        if (input.errorCode && ELIGIBLE_UNAVAILABLE_CODES.has(input.errorCode)) {
+        if (input.modelScopedCapacity === true) {
+            return { eligible: true, reason: `model_429:${input.errorCode ?? "model_scoped"}` };
+        }
+        if (input.errorCode && MODEL_CAPACITY_429_CODES.has(input.errorCode)) {
             return { eligible: true, reason: `model_429:${input.errorCode}` };
         }
         return { eligible: false, reason: "ambiguous_429" };
     }
-    if (input.errorCode && ELIGIBLE_UNAVAILABLE_CODES.has(input.errorCode)) {
+    if (input.status !== undefined) {
+        return { eligible: false, reason: `ineligible_status_${input.status}` };
+    }
+    if (input.errorCode && MODEL_CAPACITY_429_CODES.has(input.errorCode)) {
         return { eligible: true, reason: `error_code:${input.errorCode}` };
     }
-    return { eligible: false, reason: `ineligible_status_${input.status ?? "unknown"}` };
+    return { eligible: false, reason: "ineligible_status_unknown" };
+}
+
+function isValidIsoDate(value: string | undefined): boolean {
+    if (typeof value !== "string") return false;
+    const trimmed = value.trim();
+    if (!ISO_DATE_PREFIX.test(trimmed)) return false;
+    return Number.isFinite(Date.parse(trimmed));
 }
 
 function checkCapabilities(
     profile: ModelCapabilityProfile,
     req: RequiredModelCapabilities,
 ): { ok: true } | { ok: false; reason: RejectedCandidate["reason"]; detail: string } {
-    if (!profile.verifiedAt || profile.verifiedAt.trim().length === 0) {
-        return { ok: false, reason: "missing_profile", detail: "unverified capability profile" };
+    if (!isValidIsoDate(profile.verifiedAt)) {
+        return { ok: false, reason: "missing_profile", detail: "invalid or missing ISO verifiedAt" };
     }
     if (req.tools && profile.tools !== true) {
         return { ok: false, reason: "missing_capability", detail: "tools required" };
@@ -169,7 +185,14 @@ function checkCapabilities(
         }
     }
     if (req.minContextWindow !== undefined) {
-        if (typeof profile.contextWindow !== "number" || profile.contextWindow < req.minContextWindow) {
+        if (!Number.isFinite(req.minContextWindow) || req.minContextWindow <= 0) {
+            return { ok: false, reason: "insufficient_context_window", detail: "invalid minContextWindow requirement" };
+        }
+        if (
+            typeof profile.contextWindow !== "number" ||
+            !Number.isFinite(profile.contextWindow) ||
+            profile.contextWindow < req.minContextWindow
+        ) {
             return {
                 ok: false,
                 reason: "insufficient_context_window",
@@ -186,6 +209,9 @@ function checkPrices(
     req: RequiredModelCapabilities,
     maxMultiplier: number,
 ): { ok: true; maxRatio: number } | { ok: false; reason: "unknown_price" | "price_exceeds_policy"; detail: string } {
+    if (!Number.isFinite(maxMultiplier) || maxMultiplier <= 0) {
+        return { ok: false, reason: "price_exceeds_policy", detail: `invalid maxPriceMultiplier: ${maxMultiplier}` };
+    }
     if (!original || !candidate) {
         return { ok: false, reason: "unknown_price", detail: "missing original or candidate price schedule" };
     }
@@ -197,14 +223,11 @@ function checkPrices(
     for (const cat of categories) {
         const origVal = original[cat];
         const candVal = candidate[cat];
-        if (origVal === undefined || origVal < 0 || !Number.isFinite(origVal)) {
-            if (cat === "input" || cat === "output") {
-                return { ok: false, reason: "unknown_price", detail: `original ${cat} price unknown` };
-            }
-            continue;
+        if (typeof origVal !== "number" || !Number.isFinite(origVal) || origVal < 0) {
+            return { ok: false, reason: "unknown_price", detail: `original ${cat} price unknown or invalid` };
         }
-        if (candVal === undefined || candVal < 0 || !Number.isFinite(candVal)) {
-            return { ok: false, reason: "unknown_price", detail: `candidate ${cat} price unknown` };
+        if (typeof candVal !== "number" || !Number.isFinite(candVal) || candVal < 0) {
+            return { ok: false, reason: "unknown_price", detail: `candidate ${cat} price unknown or invalid` };
         }
         if (origVal === 0) {
             if (candVal > 0) {
@@ -233,7 +256,7 @@ export function selectCompatibleReplacement(input: FailoverSelectionInput): Fail
         if (rejected.length < MAX_REJECTED_LIST) rejected.push(item);
     };
 
-    const eligible: Array<{ modelId: string; maxPriceRatio: number; contextWindow: number }> = [];
+    const eligible: Array<{ modelId: string; maxPriceRatio: number; ratioBucket: number; contextWindow: number }> = [];
 
     for (const c of input.candidates) {
         if (c.modelId === input.hostRequestedModel) {
@@ -268,19 +291,23 @@ export function selectCompatibleReplacement(input: FailoverSelectionInput): Fail
         eligible.push({
             modelId: c.modelId,
             maxPriceRatio: price.maxRatio,
-            contextWindow: c.contextWindow ?? 0,
+            // Fixed micro-unit bucket guarantees strict weak ordering (transitive, order-independent).
+            ratioBucket: Math.round(price.maxRatio * 1_000_000),
+            contextWindow: Number.isFinite(c.contextWindow) ? (c.contextWindow as number) : 0,
         });
     }
 
-    // Deterministic ranking: smallest max price ratio, then largest context window, then lexicographic id.
     eligible.sort((a, b) => {
-        if (Math.abs(a.maxPriceRatio - b.maxPriceRatio) > 1e-9) return a.maxPriceRatio - b.maxPriceRatio;
+        if (a.ratioBucket !== b.ratioBucket) return a.ratioBucket - b.ratioBucket;
         if (a.contextWindow !== b.contextWindow) return b.contextWindow - a.contextWindow;
         return a.modelId.localeCompare(b.modelId);
     });
 
+    const winner = eligible[0];
     return {
-        selected: eligible[0],
+        selected: winner
+            ? { modelId: winner.modelId, maxPriceRatio: winner.maxPriceRatio, contextWindow: winner.contextWindow }
+            : undefined,
         eligibleCount: eligible.length,
         rejected,
     };

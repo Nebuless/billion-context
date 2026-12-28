@@ -643,6 +643,10 @@ export function parseArgs(argv: string[]): Parsed {
             command = "doctor";
         } else if (cmd === "diagnostics") {
             command = "diagnostics";
+            if (positional.length > 1) {
+                console.error(`bili: unexpected argument for diagnostics: ${positional[1]}`);
+                process.exit(2);
+            }
         } else if (cmd === "export") {
             command = "export";
             exportSelector = positional[1];
@@ -1008,12 +1012,20 @@ export async function main(): Promise<void> {
     }
     if (command === "diagnostics") {
         const pruneResult = diagnosticsPrune ? pruneDiagnostics() : undefined;
+        if (pruneResult && !pruneResult.acquiredLock) {
+            if (jsonOutput) {
+                console.log(JSON.stringify({ error: "lock_timeout", pruned: pruneResult }, null, 2));
+            } else {
+                console.error("bili: failed to acquire diagnostics lock; prune aborted");
+            }
+            process.exit(1);
+        }
         const summary = listDiagnostics({ severity: diagnosticsSeverity });
         if (jsonOutput) {
             console.log(JSON.stringify({ ...summary, ...(pruneResult ? { pruned: pruneResult } : {}) }, null, 2));
         } else {
             if (pruneResult) {
-                console.log(`Pruned diagnostics: ${pruneResult.removedExpired} expired, ${pruneResult.removedForCap} over cap (${pruneResult.remainingFiles} remaining, ${pruneResult.remainingBytes} bytes)`);
+                console.log(`Pruned diagnostics: ${pruneResult.removedExpired} expired, ${pruneResult.removedForCap} over cap, ${pruneResult.removedStaleTmp} stale temp (${pruneResult.remainingFiles} remaining, ${pruneResult.remainingBytes} bytes)`);
             }
             console.log(`Diagnostics (${summary.rootDir}): ${summary.retainedCount} retained (${summary.bySeverity.error} error, ${summary.bySeverity.warning} warning, ${summary.bySeverity.info} info), ${summary.totalBytes} bytes`);
             for (const rec of summary.records.slice(0, 20)) {
