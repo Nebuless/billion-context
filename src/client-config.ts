@@ -204,10 +204,20 @@ interface IflowConfig {
 }
 
 interface AntigravityConfig {
-    /** The user's pre-existing `CLOUD_CODE_URL` env (undocumented override
-     *  verified against the v2.19.1 language_server binary, #2115) — relay-wrap
-     *  semantics, same as GeminiConfig.baseUrl. */
+    /** The user's pre-existing `CLOUD_CODE_URL` env (verified in the agy
+     *  binary, #2115) — relay-wrap semantics, same as GeminiConfig.baseUrl. */
     baseUrl?: string;
+    /** The user's pre-existing `GOOGLE_GEMINI_BASE_URL` env for Gemini API key
+     *  mode (`modelProvider: "gemini"` + `GEMINI_API_KEY` in agy CLI). */
+    geminiBaseUrl?: string;
+    /** True when agy CLI is configured for direct Gemini Developer API mode
+     *  (`GEMINI_API_KEY` set, `GOOGLE_GEMINI_BASE_URL` set, or
+     *  `~/.gemini/antigravity-cli/settings.json` sets `modelProvider: "gemini"`). */
+    geminiApiMode?: boolean;
+    /** The user's pre-existing `AGY_LLM_GATEWAY_URL` env (Enterprise Gateway). */
+    gatewayUrl?: string;
+    /** The user's pre-existing `AGY_CLI_AUTO_COMPACT_OVERRIDE` env. */
+    autoCompactOverride?: string;
 }
 
 interface McodeProvider {
@@ -625,8 +635,93 @@ export function readIflowEnvConfig(env: NodeJS.ProcessEnv): IflowConfig {
     return { baseUrl: raw };
 }
 
-export function readAntigravityEnvConfig(env: NodeJS.ProcessEnv): AntigravityConfig {
-    return { baseUrl: nonEmpty(env.CLOUD_CODE_URL) ? env.CLOUD_CODE_URL : undefined };
+function parseAntigravityCliOverrides(
+    args: readonly string[] | undefined,
+    cwd: string,
+): { geminiDir?: string; appDataDir?: string; settingsArg?: string } {
+    if (!args || args.length === 0) return {};
+    let geminiDir: string | undefined;
+    let appDataDir: string | undefined;
+    let settingsArg: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "--") break;
+        const eq = a.indexOf("=");
+        const flag = eq >= 0 ? a.slice(0, eq) : a;
+        const val = eq >= 0 ? a.slice(eq + 1) : args[i + 1];
+        if (val === undefined) continue;
+        if (flag === "--gemini-dir" || flag === "--gemini_dir") {
+            geminiDir = path.resolve(cwd, val);
+            if (eq < 0) i++;
+        } else if (flag === "--app-data-dir" || flag === "--app_data_dir") {
+            appDataDir = val;
+            if (eq < 0) i++;
+        } else if (flag === "--settings") {
+            settingsArg = val;
+            if (eq < 0) i++;
+        }
+    }
+    return { geminiDir, appDataDir, settingsArg };
+}
+
+export function readAntigravityEnvConfig(
+    env: NodeJS.ProcessEnv,
+    homeDir?: string,
+    clientArgs?: readonly string[],
+    cwd: string = process.cwd(),
+): AntigravityConfig {
+    const baseUrl = nonEmpty(env.CLOUD_CODE_URL) ? env.CLOUD_CODE_URL : undefined;
+    const geminiBaseUrl = nonEmpty(env.GOOGLE_GEMINI_BASE_URL) ? env.GOOGLE_GEMINI_BASE_URL : undefined;
+    let gatewayUrl = nonEmpty(env.AGY_LLM_GATEWAY_URL) ? env.AGY_LLM_GATEWAY_URL : undefined;
+    const autoCompactOverride = nonEmpty(env.AGY_CLI_AUTO_COMPACT_OVERRIDE) ? env.AGY_CLI_AUTO_COMPACT_OVERRIDE : undefined;
+    const cli = parseAntigravityCliOverrides(clientArgs, cwd);
+    const geminiDir = cli.geminiDir ?? (homeDir ? path.join(homeDir, ".gemini") : undefined);
+    let settingsDir: string | undefined;
+    if (cli.appDataDir) {
+        if (path.isAbsolute(cli.appDataDir)) settingsDir = cli.appDataDir;
+        else if (geminiDir) settingsDir = path.join(geminiDir, cli.appDataDir);
+    } else if (geminiDir) {
+        settingsDir = path.join(geminiDir, "antigravity-cli");
+    }
+
+    let settingsGeminiProvider = false;
+    if (settingsDir) {
+        const settingsObj = readJsonObject(path.join(settingsDir, "settings.json"));
+        if (settingsObj?.modelProvider === "gemini") settingsGeminiProvider = true;
+    }
+    if (cli.settingsArg !== undefined) {
+        let overrideObj: Record<string, unknown> | null = null;
+        if (cli.settingsArg.trimStart().startsWith("{")) {
+            try {
+                const parsed = JSON.parse(cli.settingsArg) as unknown;
+                if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+                    overrideObj = parsed as Record<string, unknown>;
+                }
+            } catch {
+                // malformed inline --settings JSON — fail open
+            }
+        } else {
+            overrideObj = readJsonObject(path.resolve(cwd, cli.settingsArg));
+        }
+        if (typeof overrideObj?.modelProvider === "string") {
+            settingsGeminiProvider = overrideObj.modelProvider === "gemini";
+        }
+    }
+    if (gatewayUrl === undefined && geminiDir !== undefined) {
+        const cfgObj = readJsonObject(path.join(geminiDir, "config", "config.json"));
+        const gw = cfgObj?.gateway;
+        if (typeof gw === "object" && gw !== null && !Array.isArray(gw)) {
+            const url = (gw as Record<string, unknown>).url;
+            if (typeof url === "string" && nonEmpty(url)) gatewayUrl = url.trim();
+        }
+    }
+    const geminiApiMode = settingsGeminiProvider || nonEmpty(env.GEMINI_API_KEY) || geminiBaseUrl !== undefined;
+    const out: AntigravityConfig = { baseUrl };
+    if (geminiBaseUrl !== undefined) out.geminiBaseUrl = geminiBaseUrl;
+    if (geminiApiMode) out.geminiApiMode = true;
+    if (gatewayUrl !== undefined) out.gatewayUrl = gatewayUrl;
+    if (autoCompactOverride !== undefined) out.autoCompactOverride = autoCompactOverride;
+    return out;
 }
 
 export function readClaudeSettings(homeDir: string, cwd: string, env: NodeJS.ProcessEnv = process.env): ClaudeSettings {
@@ -2014,7 +2109,7 @@ export function loadClientConfig(env: NodeJS.ProcessEnv, cwd: string): ClientCon
     config.kimi = readKimiConfig(resolveKimiHome(env), env);
     config.gemini = readGeminiEnvConfig(env);
     config.iflow = readIflowEnvConfig(env);
-    config.antigravity = readAntigravityEnvConfig(env);
+    config.antigravity = readAntigravityEnvConfig(env, home);
     config.mcode = readMcodeConfig(env);
     config.aider = readAiderConfig(env, cwd);
     config.goose = readGooseConfig(resolveGooseDirs(env), env);

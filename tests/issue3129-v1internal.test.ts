@@ -12,6 +12,7 @@ import { SessionStore, _setStoreForTest } from "../src/persist.ts";
 import { _setForTest as setRegistryForTest } from "../src/registry.ts";
 import { getUnrecognizedPathStats } from "../src/server/observability.ts";
 import { extractSummaryFromSse, extractSummaryText } from "../src/preflight.ts";
+
 import {
     extractConversationId,
     isV1BackgroundSideRequest,
@@ -529,6 +530,46 @@ test("v1internal preflight summarization wraps the summary request in the v1inte
         const stdSumParsed = JSON.parse(stdSummaryCalls[0].raw) as Record<string, unknown>;
         assert.equal(stdSumParsed.request, undefined, "standard Google summary call must not carry v1internal .request wrapper");
         assert.ok(Array.isArray(stdSumParsed.contents), "standard Google summary call must keep top-level contents");
+    } finally {
+        proxy.close();
+        upstream.close();
+    }
+});
+
+test("v1internal propagates model into relay/stats and direct Google requests bind Conversation ID across turns", async () => {
+    const convV1 = "8e00a2b3-c4d5-4e6f-8a9b-0c1d2e3f4a5b";
+    const convDirect = "9f11a2b3-c4d5-4e6f-8a9b-0c1d2e3f4a5b";
+    const calls: Call[] = [];
+    const upstream = makeUpstream(calls);
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const upstreamPort = (upstream.address() as { port: number }).port;
+    const proxy = await startProxy(upstreamPort);
+    await once(proxy, "listening");
+    const proxyPort = (proxy.address() as { port: number }).port;
+    try {
+        const v1Res = await drive(proxyPort, upstreamPort, "/v1internal:streamGenerateContent?alt=sse", v1Request({ convId: convV1 }));
+        assert.equal(v1Res.status, 200);
+
+        const directPath = `/v1beta/models/${MODEL}:streamGenerateContent?alt=sse`;
+        const body = {
+            contents: longContents(),
+            systemInstruction: systemInstruction(convDirect),
+            generationConfig: { maxOutputTokens: 1024 },
+        };
+        const r1 = await drive(proxyPort, upstreamPort, directPath, body);
+        assert.equal(r1.status, 200);
+        const r2 = await drive(proxyPort, upstreamPort, directPath, body);
+        assert.equal(r2.status, 200);
+        const statsResp = await fetch(`http://127.0.0.1:${proxyPort}/__bili/stats`);
+        const stats = await statsResp.json() as { sessions?: Array<{ id: string; lastModel?: string; requests: number }> };
+        const v1Entry = stats.sessions?.find((s) => s.id === convV1);
+        const directEntry = stats.sessions?.find((s) => s.id === convDirect);
+        assert.ok(v1Entry, `expected v1internal session ${convV1} in stats`);
+        assert.equal(v1Entry?.lastModel, MODEL, "v1internal model must propagate into session lastModel");
+        assert.ok(directEntry, `expected direct Google request to bind session by Conversation ID ${convDirect}`);
+        assert.equal(directEntry?.requests, 2, "two turns with the same Conversation ID must bind to one session");
+        assert.equal(directEntry?.lastModel, MODEL);
     } finally {
         proxy.close();
         upstream.close();

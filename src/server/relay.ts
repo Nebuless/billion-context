@@ -1689,10 +1689,11 @@ const reply = prepared && !prepared.sidePassthrough ? createHandoffReply(prepare
         try {
             rawBody = typeof prepared!.body === "string" ? prepared!.body : prepared!.body.toString("utf8");
             const parsedBody = JSON.parse(rawBody) as Record<string, unknown>;
-            reqModel = typeof parsedBody.model === "string" ? parsedBody.model : undefined;
+            reqModel = typeof parsedBody.model === "string" && parsedBody.model !== "" ? parsedBody.model : undefined;
         } catch {
             reqModel = undefined;
         }
+        reqModel = reqModel ?? prepared!.model ?? prepared!.google?.model;
         if (info.window) {
             // Arm the emergency shrink at EXACTLY the stated window: the
             // upstream just proved a turn cannot succeed above it, so the

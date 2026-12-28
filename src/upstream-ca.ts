@@ -30,27 +30,41 @@ function readPem(path: string): string[] {
  *  TTL-cached so a statSync happens at most once per IDENTITY_TTL_MS even on the
  *  hot fetch path. Used both as the dispatcher cache-key discriminator and as the
  *  PEM rebuild trigger, so a rotated CA file is picked up without a restart. */
-export function upstreamCaIdentity(now = Date.now()): string {
+function configuredCaFiles(): string[] {
+    const paths: string[] = [];
     const caFile = upstreamCaFile();
-    if (!caFile) {
+    if (caFile) paths.push(caFile);
+    for (const key of ["AGY_LLM_GATEWAY_CA_CERT", "AGY_CA_CERT"] as const) {
+        const val = process.env[key];
+        if (typeof val === "string" && val !== "" && !paths.includes(val)) paths.push(val);
+    }
+    return paths;
+}
+
+export function upstreamCaIdentity(now = Date.now()): string {
+    const paths = configuredCaFiles();
+    if (paths.length === 0) {
         lastIdentity = "none";
         return "none";
     }
-    // Throttle file-change probes only for the same configured path. A live
+    const pathsKey = paths.join("\u0001");
+    // Throttle file-change probes only for the same configured path set. A live
     // config switch must not reuse the previous file's dispatcher/trust cache.
-    if (now - lastStatAt < IDENTITY_TTL_MS && lastIdentity.startsWith(`${caFile}\u0000`)) return lastIdentity;
-    let mtimeMs = 0;
-    try { mtimeMs = statSync(caFile).mtimeMs; } catch { /* missing file => mtime 0 */ }
-    lastIdentity = `${caFile}\u0000${mtimeMs}`;
+    if (now - lastStatAt < IDENTITY_TTL_MS && lastIdentity.startsWith(`${pathsKey}\u0000`)) return lastIdentity;
+    const mtimes = paths.map((p) => {
+        try { return statSync(p).mtimeMs; } catch { return 0; }
+    });
+    lastIdentity = `${pathsKey}\u0000${mtimes.join(",")}`;
     lastStatAt = now;
     return lastIdentity;
 }
 
-/** Merged CA list (Node's effective trust + NODE_EXTRA_CA_CERTS + network.caFile) for bili's
- *  own fetch, or undefined when no caFile is configured — in which case the
- *  dispatcher must NOT set connect.ca and Node's default trust applies unchanged.
- *  The merge (not replace) matters: an explicit undici connect.ca REPLACES the
- *  default store, so we fold in everything Node would already have trusted. */
+/** Merged CA list (Node's effective trust + NODE_EXTRA_CA_CERTS + network.caFile /
+ *  AGY_LLM_GATEWAY_CA_CERT / AGY_CA_CERT) for bili's own fetch, or undefined when
+ *  none is configured — in which case the dispatcher must NOT set connect.ca and
+ *  Node's default trust applies unchanged. The merge (not replace) matters: an
+ *  explicit undici connect.ca REPLACES the default store, so we fold in everything
+ *  Node would already have trusted. */
 export function upstreamExtraCa(): string[] | undefined {
     const identity = upstreamCaIdentity();
     if (identity === "none") return undefined;
@@ -66,11 +80,11 @@ export function upstreamExtraCa(): string[] | undefined {
     // file, multi-cert files carry several PEM blocks). Mirror that exactly so
     // the merge trusts precisely what Node would already have trusted.
     if (nodeExtra) merged.push(...readPem(nodeExtra));
-    const caFile = upstreamCaFile();
-    if (caFile) merged.push(...readPem(caFile));
+    const paths = configuredCaFiles();
+    for (const caPath of paths) merged.push(...readPem(caPath));
     cacheKey = identity;
     cacheValue = merged;
-    loggerLog("info", `[upstream-ca] upstream TLS trust extended with ${caFile} (${merged.length} certs total)`);
+    loggerLog("info", `[upstream-ca] upstream TLS trust extended with ${paths.join(", ")} (${merged.length} certs total)`);
     return merged;
 }
 

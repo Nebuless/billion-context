@@ -711,14 +711,18 @@ function validateGoogleBody(body: unknown, model?: string): string[] {
     // backend needs the OPPOSITE order (tool_result-first), which is exactly the
     // natural responses-first shape coreToGoogle emits when told the model.
     const claudeWire = typeof model === "string" && /claude/i.test(model);
-    if (model && /(?:^|\/)gemini-(?:[3-9]|\d{2,}|(?:[a-z]+-)+latest$)(?:[.-]|$)/i.test(model) && Array.isArray(body.contents)) {
+    if (model && /(?:^|\/)gemini-(?:[3-9]|\d{2,}|(?:[a-z]+-)+latest$|helium|neon|carbon|hydrogen|argon|pro-orchestrator|flash-worker)(?:[.-]|$)/i.test(model) && Array.isArray(body.contents)) {
         for (let i = body.contents.length - 1; i >= 0; i--) {
             const content = body.contents[i];
             if (!isPlainObject(content) || !Array.isArray(content.parts)) continue;
-            if (content.role === "user" && content.parts.some((part) =>
-                isPlainObject(part) && ((typeof part.text === "string" && part.thought !== true)
-                    || isPlainObject(part.inlineData) || isPlainObject(part.fileData)),
-            )) break;
+            if (
+                content.role === "user" &&
+                !content.parts.some((part) => isPlainObject(part) && part.functionResponse !== undefined) &&
+                content.parts.some((part) =>
+                    isPlainObject(part) && ((typeof part.text === "string" && part.thought !== true)
+                        || isPlainObject(part.inlineData) || isPlainObject(part.fileData)),
+                )
+            ) break;
             if (content.role !== "model") continue;
             const call = content.parts.find((part) => isPlainObject(part) && isPlainObject(part.functionCall));
             if (call && (typeof call.thoughtSignature !== "string" || call.thoughtSignature.length === 0)) {

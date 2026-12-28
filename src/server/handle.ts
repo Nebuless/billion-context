@@ -1044,6 +1044,8 @@ export async function runAdmissionAndRouteTriagePhase(ctx: HandlePhaseContext): 
             return "responded";
         }
         log("debug", `v1internal envelope unwrapped (model=${v1Model ?? "?"} convId=${v1ConvId ?? "none"})`);
+    } else if (protocol === "google" && parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        v1ConvId = extractConversationId(parsed as Record<string, unknown>) ?? undefined;
     }
     // #1295: declared commandcode endpoints wrap an openai-completions-shaped
     // conversation in a nested CLI envelope ({params{...}}). Unwrap it here so
@@ -1674,7 +1676,7 @@ export async function runSessionBindingPhase(ctx: HandlePhaseContext): Promise<H
     const googleIdentity = protocol === "google"
         ? preferZedThreadIdIdentity(
               {
-                  value: v1ConvId ?? googleSignal,
+                  value: convHeader ? googleSignal : (v1ConvId ?? googleSignal),
                   source: v1ConvId || convHeader ? ("header" as const) : ("content-fingerprint" as const),
                   clientProvided: !!v1ConvId || !!convHeader,
               },

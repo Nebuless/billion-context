@@ -301,10 +301,27 @@ test("WC-027 rejects unsigned leading Gemini calls, not unsigned parallel siblin
     assert.match(issues[0], /WC-027/);
     assert.deepEqual(VALIDATORS.google(makeBody([{ ...a, thoughtSignature: "signed-head" }, b]), "gemini-4-neon"), []);
     assert.deepEqual(VALIDATORS.google(makeBody([b]), "gemini-2.5-pro"), []);
-    // Google points the -latest aliases at Gemini 3, which signs the leading call.
-    for (const alias of ["gemini-flash-latest", "models/gemini-pro-latest", "gemini-flash-lite-latest"]) {
+    // Google points the -latest aliases at Gemini 3, and Antigravity uses
+    // non-numeric Gemini codenames (helium/neon/carbon/orchestrator/worker).
+    for (const alias of [
+        "gemini-flash-latest",
+        "models/gemini-pro-latest",
+        "gemini-flash-lite-latest",
+        "gemini-helium-high",
+        "gemini-pro-orchestrator-neon",
+        "gemini-flash-worker-agy",
+    ]) {
         assert.match(VALIDATORS.google(makeBody([b]), alias)[0] ?? "", /WC-027/);
     }
+    // A user turn with both nudge text and functionResponse continues the tool loop (does NOT mask earlier unsigned calls).
+    const nudgedToolLoop = {
+        contents: [
+            user,
+            { role: "model", parts: [b] },
+            { role: "user", parts: [{ text: "Consider calling compress." }, { functionResponse: { name: "b", response: { ok: true } } }] },
+        ],
+    };
+    assert.match(VALIDATORS.google(nudgedToolLoop, "gemini-4-neon-high")[0] ?? "", /WC-027/);
     // A media-only user turn is a new turn boundary, like text: the prior turn's unsigned call is out of scope.
     for (const media of [
         { inlineData: { mimeType: "image/png", data: "AA==" } },
