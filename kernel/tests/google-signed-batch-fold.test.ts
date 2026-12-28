@@ -159,12 +159,21 @@ test("rebuilding an already-split Google fold repairs only the unsigned leading 
     ],
   );
   assert.equal(Object.hasOwn(unsigned, "thoughtSignature"), false);
-  // Google points the -latest aliases at Gemini 3, which signs the leading call.
-  const aliasRepaired = coreToGoogle(retained, { model: "gemini-flash-latest" });
-  assert.equal(
-    (aliasRepaired.find((content) => content.role === "model")?.parts[1] as { thoughtSignature?: string })?.thoughtSignature,
-    "skip_thought_signature_validator",
-  );
+  // Google points the -latest aliases at Gemini 3, and Antigravity uses
+  // non-numeric Gemini codenames (helium/neon/carbon/orchestrator/worker).
+  for (const alias of [
+    "gemini-flash-latest",
+    "gemini-helium-high",
+    "gemini-pro-orchestrator-neon",
+    "gemini-flash-worker-agy",
+  ]) {
+    const aliasRepaired = coreToGoogle(retained, { model: alias });
+    assert.equal(
+      (aliasRepaired.find((content) => content.role === "model")?.parts[1] as { thoughtSignature?: string })?.thoughtSignature,
+      "skip_thought_signature_validator",
+      `expected signature repair for ${alias}`,
+    );
+  }
   for (const otherModel of ["gemini-2.5-pro", "claude-sonnet"]) {
     const unchanged = coreToGoogle(retained, { model: otherModel });
     assert.deepEqual(
@@ -172,6 +181,52 @@ test("rebuilding an already-split Google fold repairs only the unsigned leading 
       [reasoning, unsigned, sibling, signedSibling],
     );
   }
+});
+
+test("rebuilding a split turn repairs unsigned leading call across nudge+functionResponse user turns", () => {
+  const { msgs } = googleToCore({
+    contents: [
+      { role: "user", parts: [{ text: "Audit onboarding" }] },
+      {
+        role: "model",
+        parts: [
+          { thought: true, text: "Need to inspect files" },
+          { functionCall: { id: "c-run", name: "run_command", args: { cmd: "ls" } } },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          { text: "Context has grown. Consider calling compress." },
+          { functionResponse: { id: "c-run", name: "run_command", response: { ok: true } } },
+        ],
+      },
+      {
+        role: "model",
+        parts: [
+          {
+            functionCall: { id: "c-read", name: "read_file", args: { path: "a.rs" } },
+            thoughtSignature: "sig-later",
+          },
+        ],
+      },
+      {
+        role: "user",
+        parts: [
+          { functionResponse: { id: "c-read", name: "read_file", response: { ok: true } } },
+        ],
+      },
+    ],
+  });
+
+  const rendered = coreToGoogle(msgs, { model: "gemini-4-neon-high" });
+
+  assert.deepEqual(VALIDATORS.google({ contents: rendered }, "gemini-4-neon-high"), []);
+  const firstModel = rendered.find((c) => c.role === "model");
+  assert.equal(
+    (firstModel?.parts[1] as { thoughtSignature?: string } | undefined)?.thoughtSignature,
+    "skip_thought_signature_validator",
+  );
 });
 
 test("rebuilding a completed Google turn preserves unsigned call bytes", () => {

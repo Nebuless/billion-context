@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
     LAUNCH_CLIENTS,
     isLaunchClient,
@@ -9,6 +12,8 @@ import {
     buildIflowEnv,
     buildQwenEnv,
     buildAntigravityEnv,
+    antigravityRunModePinned,
+    antigravitySupportsNoServer,
     launcherInjectMcp,
 } from "../src/launcher.ts";
 import {
@@ -177,7 +182,7 @@ test("buildQwenEnv: HTTPS_PROXY + additive root CA + loopback NO_PROXY (undici E
     assert.equal(env.HOME, "/home/u");
 });
 
-test("buildAntigravityEnv: wraps CLOUD_CODE_URL under /bili/, no proxy/CA env (the override IS the route) (#2115)", () => {
+test("buildAntigravityEnv: wraps CLOUD_CODE_URL under /bili/, sets AGY_CLI_AUTO_COMPACT_OVERRIDE=100%, no proxy/CA env (#2115)", () => {
     const base: NodeJS.ProcessEnv = { PATH: "/bin" };
     const env = buildAntigravityEnv(
         ORIGIN,
@@ -187,10 +192,138 @@ test("buildAntigravityEnv: wraps CLOUD_CODE_URL under /bili/, no proxy/CA env (t
         base,
     );
     assert.equal(env.CLOUD_CODE_URL, `${ORIGIN}/bili/https://cloudcode-pa.googleapis.com`);
+    assert.equal(env.AGY_CLI_AUTO_COMPACT_OVERRIDE, "100%");
+    assert.equal(env.GOOGLE_GEMINI_BASE_URL, undefined);
+    assert.equal(env.AGY_LLM_GATEWAY_URL, undefined);
     assert.equal(env.BILLION_CONTEXT_PROXY, ORIGIN);
     assert.equal(env.PATH, "/bin");
     assert.equal(env.HTTPS_PROXY, undefined);
     assert.equal(env.NODE_EXTRA_CA_CERTS, undefined);
+});
+
+test("buildAntigravityEnv: preserves user AGY_CLI_AUTO_COMPACT_OVERRIDE and wraps independent GOOGLE_GEMINI_BASE_URL / AGY_LLM_GATEWAY_URL", () => {
+    const env = buildAntigravityEnv(
+        ORIGIN,
+        "/ca/root-ca.pem",
+        [
+            { key: "CLOUD_CODE_URL", realUpstream: "https://daily-cloudcode-pa.googleapis.com" },
+            { key: "GOOGLE_GEMINI_BASE_URL", realUpstream: "https://generativelanguage.googleapis.com" },
+            { key: "AGY_LLM_GATEWAY_URL", realUpstream: "https://gw.corp.example/v1" },
+        ],
+        [],
+        { AGY_CLI_AUTO_COMPACT_OVERRIDE: "800K" },
+    );
+    assert.equal(env.CLOUD_CODE_URL, `${ORIGIN}/bili/https://daily-cloudcode-pa.googleapis.com`);
+    assert.equal(env.GOOGLE_GEMINI_BASE_URL, `${ORIGIN}/bili/https://generativelanguage.googleapis.com`);
+    assert.equal(env.AGY_LLM_GATEWAY_URL, `${ORIGIN}/bili/https://gw.corp.example/v1`);
+    assert.equal(env.AGY_CLI_AUTO_COMPACT_OVERRIDE, "800K");
+});
+
+test("discoverRoutes(antigravity): adds GOOGLE_GEMINI_BASE_URL in Gemini API mode and AGY_LLM_GATEWAY_URL in gateway mode", () => {
+    const geminiRoutes = discoverRoutes("antigravity", {
+        antigravity: { geminiApiMode: true },
+    });
+    assert.deepEqual(geminiRoutes.httpRewrites, [
+        { key: "CLOUD_CODE_URL", realUpstream: "https://daily-cloudcode-pa.googleapis.com" },
+        { key: "GOOGLE_GEMINI_BASE_URL", realUpstream: "https://generativelanguage.googleapis.com" },
+    ]);
+
+    const customRoutes = discoverRoutes("antigravity", {
+        antigravity: {
+            geminiApiMode: true,
+            geminiBaseUrl: "https://gemini-relay.internal/v1beta",
+            gatewayUrl: "https://gw.corp.example",
+        },
+    });
+    assert.deepEqual(customRoutes.httpRewrites, [
+        { key: "CLOUD_CODE_URL", realUpstream: "https://daily-cloudcode-pa.googleapis.com" },
+        { key: "GOOGLE_GEMINI_BASE_URL", realUpstream: "https://gemini-relay.internal/v1beta" },
+        { key: "AGY_LLM_GATEWAY_URL", realUpstream: "https://gw.corp.example" },
+    ]);
+});
+
+test("antigravityRunModePinned: pins management subcommands and explicit server flags, not interactive/acp/agentview/print prompts", () => {
+    assert.equal(antigravityRunModePinned([]), false);
+    assert.equal(antigravityRunModePinned(["acp", "--gemini-dir", ".gemini"]), false);
+    assert.equal(antigravityRunModePinned(["agentview"]), false);
+    assert.equal(antigravityRunModePinned(["--model", "gemini-4-neon", "fix bug"]), false);
+    assert.equal(antigravityRunModePinned(["--remote-agent", "acp"]), false);
+    assert.equal(antigravityRunModePinned(["-p", "help"]), false);
+    assert.equal(antigravityRunModePinned(["--print", "login"]), false);
+    assert.equal(antigravityRunModePinned(["--print=server"]), false);
+    assert.equal(antigravityRunModePinned(["-i", "usage"]), false);
+    assert.equal(antigravityRunModePinned(["-r", "sess-1", "acp"]), false);
+    assert.equal(antigravityRunModePinned(["--output-format", "json", "-p", "status"]), false);
+    assert.equal(antigravityRunModePinned(["--no-server", "acp"]), true);
+    assert.equal(antigravityRunModePinned(["acp", "--no-server"]), true);
+    assert.equal(antigravityRunModePinned(["--server"]), true);
+    assert.equal(antigravityRunModePinned(["server", "status"]), true);
+    assert.equal(antigravityRunModePinned(["--remote-agent", "server", "status"]), true);
+    assert.equal(antigravityRunModePinned(["login"]), true);
+    assert.equal(antigravityRunModePinned(["mcp", "list"]), true);
+    assert.equal(antigravityRunModePinned(["agent", "list"]), true);
+    assert.equal(antigravityRunModePinned(["agents"]), true);
+    assert.equal(antigravityRunModePinned(["changelog"]), true);
+    assert.equal(antigravityRunModePinned(["conversations", "list"]), true);
+    assert.equal(antigravityRunModePinned(["plugins", "list"]), true);
+    assert.equal(antigravityRunModePinned(["mic-serve"]), true);
+    assert.equal(antigravityRunModePinned(["remote-control", "status"]), true);
+    assert.equal(antigravityRunModePinned(["--help"]), true);
+    assert.equal(antigravityRunModePinned(["acp", "--help"]), true);
+});
+
+test("antigravitySupportsNoServer: detects --no-server on stderr (real agy behavior) as well as stdout", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-agy-help-"));
+    try {
+        const stderrScript = path.join(tmpDir, "help-stderr.mjs");
+        const stdoutScript = path.join(tmpDir, "help-stdout.mjs");
+        const noFlagScript = path.join(tmpDir, "help-none.mjs");
+        fs.writeFileSync(stderrScript, "process.stderr.write('Usage:\\n  --no-server  Embedded\\n');");
+        fs.writeFileSync(stdoutScript, "process.stdout.write('Usage:\\n  --no-server  Embedded\\n');");
+        fs.writeFileSync(noFlagScript, "process.stderr.write('Usage:\\n  --model  Model\\n');");
+        assert.equal(antigravitySupportsNoServer(process.execPath, [stderrScript]), true);
+        assert.equal(antigravitySupportsNoServer(process.execPath, [stdoutScript]), true);
+        assert.equal(antigravitySupportsNoServer(process.execPath, [noFlagScript]), false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("readAntigravityEnvConfig: detects Gemini API mode & gateway from env, settings.json, --gemini-dir/--app-data-dir/--settings, and config.json", () => {
+    assert.equal(readAntigravityEnvConfig({ GEMINI_API_KEY: "test-key" }).geminiApiMode, true);
+    assert.equal(readAntigravityEnvConfig({ GOOGLE_GEMINI_BASE_URL: "https://relay.example" }).geminiBaseUrl, "https://relay.example");
+    assert.equal(readAntigravityEnvConfig({ AGY_LLM_GATEWAY_URL: "https://gw.example" }).gatewayUrl, "https://gw.example");
+    assert.equal(readAntigravityEnvConfig({ AGY_CLI_AUTO_COMPACT_OVERRIDE: "80%" }).autoCompactOverride, "80%");
+
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "bili-agy-settings-"));
+    try {
+        const settingsDir = path.join(tmpHome, ".gemini", "antigravity-cli");
+        fs.mkdirSync(settingsDir, { recursive: true });
+        fs.writeFileSync(path.join(settingsDir, "settings.json"), JSON.stringify({ modelProvider: "gemini" }));
+        assert.equal(readAntigravityEnvConfig({}, tmpHome).geminiApiMode, true);
+
+        // --settings inline override can flip modelProvider off or on
+        assert.equal(readAntigravityEnvConfig({}, tmpHome, ["--settings", JSON.stringify({ modelProvider: "cloudcode" })]).geminiApiMode, undefined);
+
+        // --gemini-dir + --app-data-dir (as agy acp uses) + config/config.json gateway.url
+        const customGemini = path.join(tmpHome, "custom-gemini");
+        const acpAppDir = path.join(customGemini, "antigravity-acp");
+        fs.mkdirSync(acpAppDir, { recursive: true });
+        fs.writeFileSync(path.join(acpAppDir, "settings.json"), JSON.stringify({ modelProvider: "gemini" }));
+        fs.mkdirSync(path.join(customGemini, "config"), { recursive: true });
+        fs.writeFileSync(path.join(customGemini, "config", "config.json"), JSON.stringify({ gateway: { url: "https://gw.config.example" } }));
+
+        const cliCfg = readAntigravityEnvConfig({}, tmpHome, ["acp", "--gemini-dir", customGemini, "--app-data-dir", "antigravity-acp"]);
+        assert.equal(cliCfg.geminiApiMode, true);
+        assert.equal(cliCfg.gatewayUrl, "https://gw.config.example");
+
+        // --settings file path override
+        const settingsFile = path.join(tmpHome, "session-settings.json");
+        fs.writeFileSync(settingsFile, JSON.stringify({ modelProvider: "gemini" }));
+        assert.equal(readAntigravityEnvConfig({}, undefined, ["--settings", settingsFile]).geminiApiMode, true);
+    } finally {
+        fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
 });
 
 test("buildAntigravityEnv: never double-wraps an already-bili upstream", () => {

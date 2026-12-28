@@ -204,6 +204,37 @@ for (const missingFirst of [false, true]) {
     });
 }
 
+test("AGY_LLM_GATEWAY_CA_CERT and AGY_CA_CERT extend upstreamExtraCa() and merge built-ins", () => {
+    const dir = mkTmp("bili-agy-ca-");
+    const gwPem = "-----BEGIN CERTIFICATE-----\nMIIBagygwca\n-----END CERTIFICATE-----\n";
+    const mitmPem = "-----BEGIN CERTIFICATE-----\nMIIBagyca\n-----END CERTIFICATE-----\n";
+    const gwPath = path.join(dir, "gw-ca.pem");
+    const mitmPath = path.join(dir, "agy-ca.pem");
+    fs.writeFileSync(gwPath, gwPem);
+    fs.writeFileSync(mitmPath, mitmPem);
+    const prevCa = process.env.BILI_CA_FILE;
+    const prevGw = process.env.AGY_LLM_GATEWAY_CA_CERT;
+    const prevAgy = process.env.AGY_CA_CERT;
+    delete process.env.BILI_CA_FILE;
+    process.env.AGY_LLM_GATEWAY_CA_CERT = gwPath;
+    process.env.AGY_CA_CERT = mitmPath;
+    try {
+        _resetUpstreamCaForTest();
+        assert.notEqual(upstreamCaIdentity(), "none");
+        const merged = upstreamExtraCa();
+        assert.ok(Array.isArray(merged));
+        assert.ok(merged!.includes(gwPem), "AGY_LLM_GATEWAY_CA_CERT PEM merged");
+        assert.ok(merged!.includes(mitmPem), "AGY_CA_CERT PEM merged");
+        assert.ok(merged!.includes(tls.rootCertificates[0]), "built-in roots preserved");
+    } finally {
+        if (prevCa === undefined) delete process.env.BILI_CA_FILE; else process.env.BILI_CA_FILE = prevCa;
+        if (prevGw === undefined) delete process.env.AGY_LLM_GATEWAY_CA_CERT; else process.env.AGY_LLM_GATEWAY_CA_CERT = prevGw;
+        if (prevAgy === undefined) delete process.env.AGY_CA_CERT; else process.env.AGY_CA_CERT = prevAgy;
+        _resetUpstreamCaForTest();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("unchanged CA paths retain the existing throttled file-rotation behavior", (t) => {
     const dir = mkTmp("bili-ca-rotation-");
     const caFile = path.join(dir, "root.pem");

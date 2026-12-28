@@ -359,7 +359,8 @@ export function normalizeGoogleUserPartOrder(
   return [...moved, ...rest];
 }
 
-const SIGNING_GEMINI_MODEL = /(?:^|\/)gemini-(?:[3-9]|\d{2,}|(?:[a-z]+-)+latest$)(?:[.-]|$)/i;
+const SIGNING_GEMINI_MODEL =
+  /(?:^|\/)gemini-(?:[3-9]|\d{2,}|(?:[a-z]+-)+latest$|helium|neon|carbon|hydrogen|argon|pro-orchestrator|flash-worker)(?:[.-]|$)/i;
 const GOOGLE_SIGNATURE_BYPASS = "skip_thought_signature_validator";
 
 /** Rebuild Gemini `contents` from kernel messages. Runs of same-side cores
@@ -439,10 +440,10 @@ export function coreToGoogle(
       if (!content) continue;
       if (
         content.role === "user" &&
+        !content.parts.some((part) => part.functionResponse !== undefined) &&
         content.parts.some(
           (part) =>
             part.thought !== true &&
-            !part.functionResponse &&
             (typeof part.text === "string" || part.inlineData || part.fileData),
         )
       ) {

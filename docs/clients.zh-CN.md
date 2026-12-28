@@ -63,24 +63,41 @@
 - **`bili antigravity`** —— Google Antigravity(#2115)。启动器驱动官方 CLI
   二进制 **`agy`**(Gemini CLI 的继任者,Gemini CLI 已于 2026-06 退役;在
   `PATH` 或 `~/.local/bin/agy`,Windows 为 `%LOCALAPPDATA%\agy\bin`)。其模型
-  通道在闭源 Go `language_server` 内部,该进程遵循一个**未公开的**
-  `CLOUD_CODE_URL` 环境变量覆盖(已在 v2.19.1 二进制中验证:*"Overriding
-  CloudCodeServerURL via CLOUD_CODE_URL environment variable"*),形态与
-  gemini-cli 的 base-URL 钩子相同。启动器设置
-   `CLOUD_CODE_URL=<proxy>/bili/<upstream>`(默认上游
-   `https://daily-cloudcode-pa.googleapis.com` —— Antigravity 真实默认;裸
-   `cloudcode-pa` 主机在 `/v1internal:*` 上 400,#3129;如果你自己导出了
-   `CLOUD_CODE_URL`,该值会被中继经过代理)。无 MITM、无需装 CA。代理**按 path 识别 wire**:
+  通道在闭源 Go `language_server` 内部,支持三条全由回环代理改写的路由路径(无
+  MITM、无需客户端装 CA):
+  - **登录态 / CloudCode 模式**(默认):设置
+    `CLOUD_CODE_URL=<proxy>/bili/<upstream>`(默认上游
+    `https://daily-cloudcode-pa.googleapis.com` —— Antigravity 真实默认;裸
+    `cloudcode-pa` 主机在 `/v1internal:*` 上 400,#3129;如果你自己导出了
+    `CLOUD_CODE_URL`,该值会被中继经过代理)。
+  - **Gemini API 密钥模式**(`settings.json` 中 `modelProvider: "gemini"`、
+    `--settings`、`GEMINI_API_KEY` 或 `GOOGLE_GEMINI_BASE_URL`):同步设置
+    `GOOGLE_GEMINI_BASE_URL=<proxy>/bili/<upstream>`(默认上游
+    `https://generativelanguage.googleapis.com`,或你自定义的
+    `GOOGLE_GEMINI_BASE_URL`)。
+  - **企业网关模式**:若设置了 `AGY_LLM_GATEWAY_URL`(或
+    `~/.gemini/config/config.json` 中的 `gateway.url`),也会通过 `/bili/` 改写;
+    若设置了 `AGY_LLM_GATEWAY_CA_CERT` / `AGY_CA_CERT`,`bili` 自身的上游 TLS
+    信任库会自动合并该 CA 证书。
+  - **共享本地 CLI 服务器(`agy` v1.6.0+)**:当 `agy` 支持 `--no-server` 且你未
+    显式传入 `--no-server`、`--server` 或管理子命令(`server`、`login`、`mcp`、
+    `plugin` 等)时,启动器自动前置 `--no-server`,让 `agy` 以内置语言服务器运行,
+    避免连接到未走代理的共享后台服务或把共享服务钉死在临时端口。
+  - **自动压缩协同(`agy` v1.5.30+)**:默认设置
+    `AGY_CLI_AUTO_COMPACT_OVERRIDE=100%`(若你已导出自己的覆盖值则保留),让
+    `agy`(含交互模式与 `agy acp`)把触发点交给 `bili` 的无损折叠优先处理。
+  代理**按 path 识别 wire**:
   `:streamGenerateContent` / `:generateContent` / `:countTokens` 请求走
-  Google 原生适配器,与 `bili gemini` 一样被压缩。若服务端改用 gRPC 方法
+  Google 原生适配器,与 `bili gemini` 一样被压缩(CloudCode `/v1internal:*`
+  信封在 `src/v1internal.ts` 解包/重包)。若服务端改用 gRPC 方法
   path(`/google.internal.cloud.code.v1internal.CloudCode/*`),这些请求不被
   识别、原样透传不压缩 —— 属优雅降级,确认后可用按 lane 的 `protocol`
   声明(#1909)修复。若 Google 将来移除该环境钩子,退路是证书 MITM:
-   language_server 遵循 `HTTPS_PROXY` 且不锁定证书,把
-   `daily-cloudcode-pa.googleapis.com`(Antigravity 真实默认端点;裸
-   `cloudcode-pa` 名称在 `/v1internal:*` 上 400,#3129)加进 `"mitm".domains`
-   并信任 bili 根 CA 即可。桌面端与 IDE 扩展共用同一条 language_server 通道;启动器只驱动
-  CLI —— 桌面用户可手动导出 `CLOUD_CODE_URL`,或直接用上面的 MITM 配方。
+  language_server 遵循 `HTTPS_PROXY` 与 `AGY_CA_CERT` 且不锁定证书,把
+  `daily-cloudcode-pa.googleapis.com`(团队/企业版另加 `aicode.googleapis.com` /
+  `businessaicode.googleapis.com`)加进 `"mitm".domains` 并信任 bili 根 CA 即可。
+  桌面端与 IDE 扩展共用同一条 language_server 通道;启动器只驱动 CLI —— 桌面用户可
+  手动导出 `CLOUD_CODE_URL`,或直接用上面的 MITM 配方。
 
 四者都没有 native 模式:均无环内工具注入接缝(gemini-cli 扩展只到自定义命令,
 fork 继承同一面;Antigravity 自带用户插件系统 —— `plugins/<name>/` 下的

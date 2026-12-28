@@ -79,7 +79,7 @@ import { winCmdUnsafeToken, winCmdRefusalError } from "./win-cmd.js";
 function selfDistFile(name: string): string {
     return path.join(selfPackageRoot(), "dist", name);
 }
-import { nonEmpty, resolvePiHome, resolveOmpHome, resolveDshHome, resolveCodexHome, resolveCodexEffectiveView, loadClientConfig, collectModelWindows, collectModelMaxOutputs, type ClientConfig, type CodexConfig, resolveOpencodeConfigFile, readOpencodeConfigRoot, opencodePluginBaseDir, type OpencodeConfig, type OpencodeProvider, type HermesConfig, type HermesProvider, qoderIsCnSite, QODER_DEFAULT_MODEL_HOSTS, resolveTraeHome, readTraeConfig, TRAE_DEFAULT_MODEL_HOSTS, JCODE_DEFAULT_MODEL_HOSTS, type TraeConfig, resolveKimiHome, readKimiConfig, parseKimiToml, KIMI_DEFAULT_MODEL_HOSTS, QWEN_DEFAULT_MODEL_HOSTS, type KimiConfig, type KimiProvider, readOpencodeProjectLayer, type OpencodeProjectLayer, readMcodeConfig, resolveMcodeInstallDir, MCODE_DEFAULT_MODEL_HOSTS, type McodeConfig, discoverAiderArgUrls, AIDER_DEFAULT_MODEL_HOSTS, COPILOT_DEFAULT_MODEL_HOSTS, AMP_DEFAULT_MODEL_HOSTS, CRUSH_DEFAULT_MODEL_HOSTS, ZED_DEFAULT_MODEL_HOSTS, readZedConfig, resolveGooseDirs, readGooseConfig, type GooseConfig, type GooseDirs } from "./client-config.js";
+import { nonEmpty, resolvePiHome, resolveOmpHome, resolveDshHome, resolveCodexHome, resolveCodexEffectiveView, loadClientConfig, readAntigravityEnvConfig, collectModelWindows, collectModelMaxOutputs, type ClientConfig, type CodexConfig, resolveOpencodeConfigFile, readOpencodeConfigRoot, opencodePluginBaseDir, type OpencodeConfig, type OpencodeProvider, type HermesConfig, type HermesProvider, qoderIsCnSite, QODER_DEFAULT_MODEL_HOSTS, resolveTraeHome, readTraeConfig, TRAE_DEFAULT_MODEL_HOSTS, JCODE_DEFAULT_MODEL_HOSTS, type TraeConfig, resolveKimiHome, readKimiConfig, parseKimiToml, KIMI_DEFAULT_MODEL_HOSTS, QWEN_DEFAULT_MODEL_HOSTS, type KimiConfig, type KimiProvider, readOpencodeProjectLayer, type OpencodeProjectLayer, readMcodeConfig, resolveMcodeInstallDir, MCODE_DEFAULT_MODEL_HOSTS, type McodeConfig, discoverAiderArgUrls, AIDER_DEFAULT_MODEL_HOSTS, COPILOT_DEFAULT_MODEL_HOSTS, AMP_DEFAULT_MODEL_HOSTS, CRUSH_DEFAULT_MODEL_HOSTS, ZED_DEFAULT_MODEL_HOSTS, readZedConfig, resolveGooseDirs, readGooseConfig, type GooseConfig, type GooseDirs } from "./client-config.js";
 import { loadRoutes, resolveConfiguredContextLimit, lookupContextLimit, resolveNativeAttachExternal, resolveNativeAttachLanePriority, resolveNativeAttachPolicy, resolveNativeAttachUrl, resolveMitmDomains, resolveNonHttpProviders, resolveRecordedMitmDomains, resolveRecordedPassthrough, type ProviderRoutes } from "./config.js";
 import { discoverMitmDomains } from "./discover.js";
 import { contextFromRegistry } from "./registry.js";
@@ -871,6 +871,15 @@ export function discoverRoutes(client: ClientName, config: ClientConfig): Discov
         // bare cloudcode-pa host 400s on /v1internal:*); only applies when the
         // user has NOT set CLOUD_CODE_URL to their own relay.
         relayWrapRoute(acc, config.antigravity?.baseUrl, "https://daily-cloudcode-pa.googleapis.com", "CLOUD_CODE_URL");
+        // agy CLI Gemini API key mode (`modelProvider: "gemini"` + `GEMINI_API_KEY`)
+        // talks to the Gemini Developer API and honors `GOOGLE_GEMINI_BASE_URL`.
+        if (config.antigravity?.geminiApiMode || nonEmpty(config.antigravity?.geminiBaseUrl)) {
+            relayWrapRoute(acc, config.antigravity?.geminiBaseUrl, "https://generativelanguage.googleapis.com", "GOOGLE_GEMINI_BASE_URL");
+        }
+        // Enterprise Gateway mode: wrap a user-configured `AGY_LLM_GATEWAY_URL`.
+        if (nonEmpty(config.antigravity?.gatewayUrl)) {
+            relayWrapRoute(acc, config.antigravity?.gatewayUrl, config.antigravity!.gatewayUrl!, "AGY_LLM_GATEWAY_URL");
+        }
     } else if (client === "aider") {
         // #1048: aider's Python stack (litellm → httpx, plus requests) honors
         // standard proxy envs for all outbound traffic, so no URL rewriting
@@ -1158,8 +1167,16 @@ const ENV_CLIENTS: Record<LauncherEnvClient, EnvClientPreset> = {
         extras: [["NO_PROXY", LAUNCHER_LOOPBACK_NO_PROXY], ["no_proxy", LAUNCHER_LOOPBACK_NO_PROXY]],
     },
     /** #2115: CLOUD_CODE_URL points language_server straight at the loopback
-     *  proxy; no proxy/CA env needed (the override IS the route). */
-    antigravity: { caKeys: [], proxy: false, httpProxyOnRouteHttp: false, baseUrlKeys: ["CLOUD_CODE_URL"] },
+     *  proxy; GOOGLE_GEMINI_BASE_URL covers Gemini API key mode and
+     *  AGY_LLM_GATEWAY_URL covers Enterprise Gateway mode (independent keys,
+     *  emitted only when active). No proxy/CA env needed. */
+    antigravity: {
+        caKeys: [],
+        proxy: false,
+        httpProxyOnRouteHttp: false,
+        baseUrlKeys: ["CLOUD_CODE_URL"],
+        ownBaseUrlKeys: ["GOOGLE_GEMINI_BASE_URL", "AGY_LLM_GATEWAY_URL"],
+    },
 };
 
 /** #3446: when the base-URL override buildClientEnv writes points back at our
@@ -1589,7 +1606,15 @@ export function buildAntigravityEnv(
     httpsRewrites: HttpRewrite[],
     baseEnv: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
-    return buildClientEnv(ENV_CLIENTS.antigravity, origin, caPath, baseEnv, { httpRewrites, httpsRewrites });
+    const env = buildClientEnv(ENV_CLIENTS.antigravity, origin, caPath, baseEnv, { httpRewrites, httpsRewrites });
+    // agy CLI v1.5.30+ (and agy acp) honors AGY_CLI_AUTO_COMPACT_OVERRIDE
+    // (token count, K/M shorthand, or percentage up to 100% of context window).
+    // Raise agy's own destructive compaction ceiling to 100% so bili's lossless
+    // folding manages context first; always yield to a user-supplied override.
+    if (!nonEmpty(env.AGY_CLI_AUTO_COMPACT_OVERRIDE)) {
+        env.AGY_CLI_AUTO_COMPACT_OVERRIDE = "100%";
+    }
+    return env;
 }
 
 /**
@@ -3686,6 +3711,129 @@ export function opencodeMajorVersion(command: string): number {
     } catch {}
     ocMajorCache.set(command, major);
     return major;
+}
+
+const ANTIGRAVITY_NON_SESSION_SUBCOMMANDS = new Set([
+    "server",
+    "login",
+    "logout",
+    "install",
+    "uninstall",
+    "update",
+    "version",
+    "mcp",
+    "plugin",
+    "plugins",
+    "models",
+    "usage",
+    "help",
+    "completion",
+    "agent",
+    "agents",
+    "changelog",
+    "conversations",
+    "mic-serve",
+    "remote-control",
+]);
+
+const ANTIGRAVITY_VALUE_FLAGS = new Set([
+    "-r",
+    "--settings",
+    "--model",
+    "--mode",
+    "--effort",
+    "--agent",
+    "--add-dir",
+    "--app-data-dir",
+    "--app_data_dir",
+    "--conversation",
+    "--gemini-dir",
+    "--gemini_dir",
+    "--cli_dir_name",
+    "--cli_log_file",
+    "--cloud_code_endpoint",
+    "--hub-port",
+    "--ide-mcp-port",
+    "--ide_mcp_port",
+    "--input-format",
+    "--json-schema",
+    "--log-file",
+    "--output-format",
+    "--override_user_agent_name",
+    "--print-timeout",
+    "--project",
+    "--resume",
+    "--workspace",
+]);
+
+const ANTIGRAVITY_PROMPT_FLAGS = new Set([
+    "-p",
+    "--print",
+    "--prompt",
+    "-i",
+    "--prompt-interactive",
+]);
+
+/** True when the user already pinned agy's server mode (`--no-server` /
+ *  `--server`), asked for help/version, or invoked a management subcommand
+ *  (like `agy server status`, `agy login`, `agy mcp`) where injecting
+ *  `--no-server` would be redundant or wrong. */
+export function antigravityRunModePinned(args: readonly string[]): boolean {
+    let firstPositional: string | undefined;
+    let hasPromptFlag = false;
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i]!;
+        if (a === "--no-server" || a === "--server" || a.startsWith("--server=")) return true;
+        if (a === "-h" || a === "--help" || a === "-v" || a === "--version") return true;
+        if (a === "--") {
+            if (!hasPromptFlag && firstPositional === undefined) firstPositional = args[i + 1];
+            break;
+        }
+        if (a.startsWith("-")) {
+            const flag = a.includes("=") ? a.slice(0, a.indexOf("=")) : a;
+            if (ANTIGRAVITY_PROMPT_FLAGS.has(flag)) hasPromptFlag = true;
+            if (!a.includes("=") && ANTIGRAVITY_VALUE_FLAGS.has(a)) i++;
+            continue;
+        }
+        if (!hasPromptFlag && firstPositional === undefined) {
+            firstPositional = a;
+        }
+    }
+    return !hasPromptFlag && firstPositional !== undefined && ANTIGRAVITY_NON_SESSION_SUBCOMMANDS.has(firstPositional);
+}
+
+const antigravityNoServerCache = new Map<string, boolean>();
+
+/** Whether an `agy` binary accepts `--no-server` (introduced in agy CLI
+ *  v1.6.0 alongside the shared local CLI server), probed from `agy --help`
+ *  (agy writes usage text to stderr) and cached per resolved command. Mirrors
+ *  codexSupportsNoDaemon. */
+export function antigravitySupportsNoServer(
+    command: string,
+    prefixArgs: readonly string[],
+    platform: NodeJS.Platform = process.platform,
+): boolean {
+    const key = JSON.stringify([command, ...prefixArgs]);
+    const hit = antigravityNoServerCache.get(key);
+    if (hit !== undefined) return hit;
+    let supported = false;
+    try {
+        const plan = planClientSpawn(command, [...prefixArgs, "--help"], process.env, platform);
+        const res = spawnSync(plan.command, plan.args, {
+            timeout: 5000,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsVerbatimArguments: plan.windowsVerbatimArguments,
+            windowsHide: true,
+        });
+        if (res.status === 0 && !res.error) {
+            const out = `${res.stdout.toString("utf8")}\n${res.stderr.toString("utf8")}`;
+            supported = /(?:^|\n)[ \t]*--no-server(?=[ \t]|$)/.test(out);
+        }
+    } catch {
+        supported = false;
+    }
+    antigravityNoServerCache.set(key, supported);
+    return supported;
 }
 
 /** #1867: true when the user already pinned codex's run mode themselves — an
@@ -7067,6 +7215,9 @@ export async function runLaunch(params: RunLaunchParams, deps: LauncherDeps = {}
             console.error(`bili: codex session slot ${path.basename(codexSlot)} claimed — this launch's proxy runs on lane ${codexLane} (concurrent sessions stay isolated, #3203).`);
         }
     }
+    if (base === "antigravity" && params.clientArgs.length > 0) {
+        config.antigravity = readAntigravityEnvConfig(discoveryEnv, os.homedir(), params.clientArgs, process.cwd());
+    }
     let routes = discoverRoutes(base, config);
     if (base === "aider") {
         // #1048: the CLI channel (--openai-api-base / --set-env) outranks env
@@ -7608,10 +7759,18 @@ export async function runLaunch(params: RunLaunchParams, deps: LauncherDeps = {}
         env = buildQwenEnv(origin, resolveCaCertPath(process.env), stripInheritedProxy(process.env));
     } else if (base === "antigravity") {
         // #2115: CLOUD_CODE_URL points language_server straight at the loopback
-        // proxy (undocumented override verified in the v2.19.1 binary); no
-        // proxy/CA env needed. Fallback if Google removes the knob: cert-MITM
-        // (the server honors HTTPS_PROXY, no pinning) — docs/clients.md.
+        // proxy (and GOOGLE_GEMINI_BASE_URL / AGY_LLM_GATEWAY_URL cover Gemini
+        // API key and Enterprise Gateway modes when active); no proxy/CA env
+        // needed. Fallback if Google removes the knob: cert-MITM (the server
+        // honors HTTPS_PROXY, no pinning) — docs/clients.md.
         env = buildAntigravityEnv(origin, ca, routes.httpRewrites, routes.httpsRewrites, stripInheritedProxy(process.env));
+        const { command: agyBin, prefixArgs: agyPrefix } = resolveClientCommand(base, process.env, deps.platform ?? process.platform);
+        if (!antigravityRunModePinned(params.clientArgs)) {
+            if (antigravitySupportsNoServer(agyBin, agyPrefix, deps.platform ?? process.platform)) {
+                clientArgs = ["--no-server", ...clientArgs];
+                console.error("bili: antigravity pinned to embedded mode (--no-server) — the launcher proxy is session-scoped; a shared background server would outlive it and bypass compression.");
+            }
+        }
         if (routes.httpRewrites.length === 0 && routes.httpsRewrites.length === 0) {
             console.error(
                 "bili: no routable antigravity upstream found (unparseable CLOUD_CODE_URL?) — traffic will NOT go through the proxy.",

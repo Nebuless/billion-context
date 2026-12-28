@@ -681,29 +681,45 @@ the four have a base-URL env hook; one doesn't:
   official CLI binary **`agy`** (the successor of Gemini CLI, which was
   discontinued in 2026-06; found on `PATH` or at `~/.local/bin/agy`, Windows
   `%LOCALAPPDATA%\agy\bin`). Its model channel lives inside the closed-source
-  Go `language_server`, which honors an **undocumented** `CLOUD_CODE_URL` env
-  override (verified in the v2.19.1 binary: *"Overriding CloudCodeServerURL
-  via CLOUD_CODE_URL environment variable"*) — same shape as the gemini-cli
-  base-URL hook. The launcher sets
-   `CLOUD_CODE_URL=<proxy>/bili/<upstream>` (default upstream
-   `https://daily-cloudcode-pa.googleapis.com` — Antigravity's real default;
-   the bare `cloudcode-pa` host 400s on `/v1internal:*`, #3129; if you export
-   your own `CLOUD_CODE_URL`, that value is relayed through the proxy instead). No MITM,
-  no CA install. The proxy recognizes the wire **by path**:
-  `:streamGenerateContent` / `:generateContent` / `:countTokens` requests are
-  routed to the Google-native adapter and compressed like `bili gemini`. If
-  the server instead uses gRPC method paths
-  (`/google.internal.cloud.code.v1internal.CloudCode/*`), those requests are
-  not recognized and relay verbatim without compression — a graceful degrade,
-  fixable with a per-lane `protocol` declaration (#1909) once confirmed.
-   Fallback if Google ever removes the env hook: cert-MITM — the
-   language_server honors `HTTPS_PROXY` and does not pin certificates, so add
-   `daily-cloudcode-pa.googleapis.com` (Antigravity's real default endpoint;
-   the bare `cloudcode-pa` name 400s on `/v1internal:*`, #3129) to
-   `"mitm".domains` and trust bili's root CA.
-  The desktop app and the IDE extension share this same language_server
-  channel; the launcher drives the CLI specifically — desktop users can export
-  `CLOUD_CODE_URL` manually or use the MITM recipe.
+  Go `language_server` and supports three routing paths, all rewritten through
+  the loopback proxy with no MITM and no CA install:
+  - **Signed-in / CloudCode mode** (default): sets
+    `CLOUD_CODE_URL=<proxy>/bili/<upstream>` (default upstream
+    `https://daily-cloudcode-pa.googleapis.com` — Antigravity's real default;
+    the bare `cloudcode-pa` host 400s on `/v1internal:*`, #3129; if you export
+    your own `CLOUD_CODE_URL`, that value is relayed through the proxy instead).
+  - **Gemini API key mode** (`modelProvider: "gemini"` in
+    `~/.gemini/antigravity-cli/settings.json`, `GEMINI_API_KEY`, or
+    `GOOGLE_GEMINI_BASE_URL`): also sets
+    `GOOGLE_GEMINI_BASE_URL=<proxy>/bili/<upstream>` (default upstream
+    `https://generativelanguage.googleapis.com`, or your custom
+    `GOOGLE_GEMINI_BASE_URL`).
+  - **Enterprise Gateway mode**: if you export `AGY_LLM_GATEWAY_URL`, that URL
+    is also wrapped via `/bili/`.
+  - **Shared local CLI server (`agy` v1.6.0+)**: when the `agy` binary accepts
+    `--no-server` and you did not explicitly pass `--no-server`, `--server`, or
+    a management subcommand (`server`, `login`, `mcp`, `plugin`, etc.), the
+    launcher prepends `--no-server` so `agy` runs with an embedded language
+    server instead of attaching to an un-proxied shared daemon or spawning one
+    pinned to bili's ephemeral port.
+  - **Auto-compaction coordination (`agy` v1.5.30+)**: sets
+    `AGY_CLI_AUTO_COMPACT_OVERRIDE=100%` unless you already exported your own
+    override, so `agy` (both interactive CLI and `agy acp`) lets bili's lossless
+    folding run before destructive client compaction.
+  The proxy recognizes the wire **by path**: `:streamGenerateContent` /
+  `:generateContent` / `:countTokens` requests are routed to the Google-native
+  adapter and compressed like `bili gemini` (with CloudCode `/v1internal:*`
+  envelope unwrap/rewrap in `src/v1internal.ts`). If the server instead uses
+  gRPC method paths (`/google.internal.cloud.code.v1internal.CloudCode/*`),
+  those requests are not recognized and relay verbatim without compression — a
+  graceful degrade, fixable with a per-lane `protocol` declaration (#1909) once
+  confirmed. Fallback if Google ever removes the env hooks: cert-MITM — the
+  language_server honors `HTTPS_PROXY` and `AGY_CA_CERT` without pinning, so add
+  `daily-cloudcode-pa.googleapis.com` (and `aicode.googleapis.com` /
+  `businessaicode.googleapis.com` for Team/Enterprise) to `"mitm".domains` and
+  trust bili's root CA. The desktop app and the IDE extension share this same
+  language_server channel; the launcher drives the CLI specifically — desktop
+  users can export `CLOUD_CODE_URL` manually or use the MITM recipe.
 
 None of the four has a native mode: none exposes an in-loop tool injection
 seam (gemini-cli extensions reach custom commands only; the forks inherit
