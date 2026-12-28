@@ -30,6 +30,8 @@ import { joinResponsesSystemSections } from "../responses-system-sections.js";
 import { findRoute, resolveDeclaredProtocol, type ProxyOptions } from "../config.js";
 import { makeContinuationRefetch } from "../degenerate-retry.js";
 import { dumpRejectedBody } from "../error-dump.js";
+import { recordDiagnostic, scrubDiagnosticText } from "../diagnostics.js";
+import { evaluateFailoverEligibility, formatFailoverNotice, selectCompatibleReplacement, SessionFailoverStore } from "../model-failover.js";
 import { conversationPromptSections, externalSummaryEnabled, messageTimestampSections } from "../external-summary-surface.js";
 import { fakeBufCap, injectFakeCompletionHint, isFakeCompletion, maxFakeCompletionRetries } from "../fake-completion.js";
 import { fetchWithTimeout, fetchWithTransportRetry } from "../fetch-util.js";
@@ -2121,7 +2123,75 @@ const reply = prepared && !prepared.sidePassthrough ? createHandoffReply(prepare
         if (upstream.status >= 400 && upstream.status < 500) {
             dumpRejectedBody(upstream.status, errSid, wireBody);
         }
-        if (res.headersSent) {
+        // Track 2 (A2+B1): persist bounded, redacted diagnostic record asynchronously on upstream 4xx/5xx
+        // so the HTTP error relay to the client is never stalled by filesystem lock contention.
+        {
+            const deliveryState = res.headersSent ? "partial_stream" as const : "not_started" as const;
+            let parsedErrCode: string | undefined;
+            let parsedErrMsg: string | undefined;
+            const errBodyText = errBody ? (typeof errBody === "string" ? errBody : errBody.toString("utf8")) : undefined;
+            if (errBodyText) {
+                try {
+                    const obj = JSON.parse(errBodyText) as Record<string, unknown>;
+                    const errObj = (obj?.error && typeof obj.error === "object" ? obj.error : obj) as Record<string, unknown>;
+                    if (typeof errObj?.status === "string" && errObj.status) parsedErrCode = errObj.status;
+                    else if (typeof errObj?.code === "string" && errObj.code) parsedErrCode = errObj.code;
+                    else if (typeof errObj?.type === "string" && errObj.type) parsedErrCode = errObj.type;
+                    if (typeof errObj?.message === "string" && errObj.message) parsedErrMsg = errObj.message;
+                } catch {
+                    // Non-JSON upstream error body; fall back to scrubbed full body below.
+                }
+            }
+            const modelScoped429 = upstream.status === 429 && Boolean(throttle429ModelScope(upstream.status, throttleModel, errBody));
+            const failoverEval = evaluateFailoverEligibility({
+                status: upstream.status,
+                errorCode: parsedErrCode,
+                deliveryState,
+                isAccountQuota: upstream.status === 429 && !modelScoped429,
+                modelScopedCapacity: modelScoped429,
+            });
+            // Scrub full raw text BEFORE truncating so credentials/URL query keys cannot survive as fragments.
+            const safeReason = scrubDiagnosticText(parsedErrMsg ?? errBodyText ?? `upstream HTTP ${upstream.status}`, 512);
+            const diagProvider = (() => { try { return new URL(upstreamUrl).host; } catch { return "unknown"; } })();
+            const diagModel = prepared?.model ?? throttleModel ?? "unknown";
+            const diagOp = prepared?.protocol ?? "proxy";
+            const diagStatus = upstream.status;
+            setImmediate(() => {
+                try {
+                    const diagRes = recordDiagnostic(
+                        {
+                            severity: diagStatus >= 500 ? "error" : "warning",
+                            category: "upstream_http_error",
+                            provider: diagProvider,
+                            model: diagModel,
+                            operation: diagOp,
+                            stage: "upstream_relay",
+                            sessionId: errSid,
+                            upstreamStatus: diagStatus,
+                            ...(parsedErrCode ? { upstreamCode: parsedErrCode } : {}),
+                            deliveryState,
+                            reason: safeReason,
+                            nextAction: failoverEval.eligible
+                                ? "eligible for safe same-provider failover; inspect bili diagnostics"
+                                : `no automatic failover (${failoverEval.reason}); inspect bili diagnostics`,
+                            recovery: {
+                                attempted: false,
+                                outcome: failoverEval.eligible ? "none" : "rejected",
+                                originalModel: diagModel !== "unknown" ? diagModel : undefined,
+                                reason: failoverEval.reason,
+                            },
+                        },
+                        { lockWaitMs: 100 },
+                    );
+                    if (!diagRes.persisted) {
+                        log("warn", `[${errSid}] diagnostic record unavailable (${diagRes.reason})`);
+                    }
+                } catch {
+                    // Diagnostics persistence must never interfere with upstream error relay.
+                }
+            });
+        }
+                if (res.headersSent) {
             // #568: the preflight hold already committed 200 early — the status can no
             // longer change, so deliver the upstream failure in-band (protocol error
             // event for streams; verbatim error body under 200 otherwise).
@@ -3057,4 +3127,52 @@ async function resolveFakeCompletion(
     opts.session.metadata.fakeCompletionStreak = stillFake ? priorStreak + 1 : 0;
     markDirty(opts.session);
     return { body: bufferToStream(buffer) };
+}
+
+
+const sessionFailoverStore = new SessionFailoverStore();
+/** Resolve an active D2 session-sticky failover override, or evaluate a candidate list. */
+function resolveRelayModelFailover(params: {
+    sessionId: string;
+    routeKey: string;
+    provider: string;
+    hostRequestedModel: string;
+    requestedModelPrices?: { input?: number; output?: number; cacheRead?: number; reasoning?: number };
+    requiredCapabilities?: { tools?: boolean; modalities?: Array<"text" | "image" | "audio" | "video" | "pdf">; reasoning?: boolean; minContextWindow?: number; structuredOutput?: boolean };
+    candidates?: Parameters<typeof selectCompatibleReplacement>[0]["candidates"];
+    maxPriceMultiplier?: number;
+    reason?: string;
+    diagnosticId?: string;
+}): { effectiveModel: string; notice?: string; switched: boolean } {
+    const sticky = sessionFailoverStore.resolveModel(params.sessionId, params.routeKey, params.hostRequestedModel);
+    if (sticky) {
+        return { effectiveModel: sticky.effectiveModel, switched: false };
+    }
+    if (!params.candidates || params.candidates.length === 0) {
+        return { effectiveModel: params.hostRequestedModel, switched: false };
+    }
+    const sel = selectCompatibleReplacement({
+        provider: params.provider,
+        routeKey: params.routeKey,
+        hostRequestedModel: params.hostRequestedModel,
+        requestedModelPrices: params.requestedModelPrices,
+        requiredCapabilities: params.requiredCapabilities ?? {},
+        candidates: params.candidates,
+        pricePolicy: params.maxPriceMultiplier !== undefined ? { maxPriceMultiplier: params.maxPriceMultiplier } : undefined,
+    });
+    if (!sel.selected) {
+        return { effectiveModel: params.hostRequestedModel, switched: false };
+    }
+    const state = {
+        provider: params.provider,
+        routeKey: params.routeKey,
+        hostRequestedModel: params.hostRequestedModel,
+        effectiveModel: sel.selected.modelId,
+        reason: params.reason ?? "model_unavailable",
+        switchedAt: Date.now(),
+        attemptsUsed: 1,
+        diagnosticId: params.diagnosticId,
+    };
+    sessionFailoverStore.commitReplacement(params.sessionId, state);
+    return { effectiveModel: state.effectiveModel, notice: formatFailoverNotice(state), switched: true };
 }

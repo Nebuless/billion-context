@@ -2745,3 +2745,8 @@ C:\Windows\System32\icacls.exe "C:\Program Files\nodejs\node.exe" /setintegrityl
 If the label shows an `(I)` (inherited) marker, a **parent directory** is the source: fix the directory **root only, non-recursive** — `icacls "<dir>" /setintegritylevel Medium` with **no `/T`**. New and re-created children then inherit "(no label)" and converge; `/T` would touch thousands of files for nothing. Back up current ACLs first with `icacls "<dir>" /save acl.txt` if unsure.
 
 Do **not** "fix" this by relabeling the billion-context data dir Low — that direction makes things worse (see #3823 vs #5154: files writable only by Low processes, integrity ceiling everywhere).
+
+### Diagnostics CLI flags
+
+- `bili diagnostics --prune` — prune expired (>7 days) and over-cap (>1 GiB shared) diagnostic records under `~/.bili/diagnostics/`.
+- `bili diagnostics --severity <error|warning|info>` — filter listed diagnostic records by severity.
