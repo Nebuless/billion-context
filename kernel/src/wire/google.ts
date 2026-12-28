@@ -433,15 +433,19 @@ export function coreToGoogle(
   }
   flushModel();
   flushUser();
-  // Data-driven fallback: if a named non-Claude, non-Gemini-1/2 model already
-  // carries a thoughtSignature on a functionCall part in this conversation,
-  // the upstream enforces functionCall thought signatures even when its model
-  // alias is not yet listed in SIGNING_GEMINI_MODEL.
-  const hasObservedFunctionCallSignature =
+  // Data-driven fallback: find the earliest model content that carries a
+  // functionCall thoughtSignature on a named non-Claude, non-Gemini-1/2 model.
+  // Only turns strictly AFTER that index (i > firstSignedCallIdx) are repaired
+  // by the fallback so appending a later signed step never retroactively
+  // rewrites an earlier unsigned prefix (preserving upstream prefix cache).
+  let firstSignedCallIdx = -1;
+  if (
+    !modelRequiresSignature &&
     modelName.length > 0 &&
     !isClaudeWire &&
-    !NON_SIGNING_GEMINI_MODEL.test(modelName) &&
-    out.some(
+    !NON_SIGNING_GEMINI_MODEL.test(modelName)
+  ) {
+    firstSignedCallIdx = out.findIndex(
       (c) =>
         c.role === "model" &&
         c.parts.some(
@@ -451,12 +455,12 @@ export function coreToGoogle(
             p.thoughtSignature.length > 0,
         ),
     );
-  const requiresSignature =
-    modelRequiresSignature || hasObservedFunctionCallSignature;
-  if (requiresSignature) {
+  }
+  if (modelRequiresSignature || firstSignedCallIdx >= 0) {
     // Gemini validates the first call in each step since the latest user input.
     // Tool results alone continue that turn; earlier turns must stay cache-stable.
     for (let i = out.length - 1; i >= 0; i--) {
+      if (!modelRequiresSignature && i <= firstSignedCallIdx) break;
       const content = out[i];
       if (!content) continue;
       if (

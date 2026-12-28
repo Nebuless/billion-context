@@ -1049,7 +1049,11 @@ export async function main(): Promise<void> {
     }
     if (command === "doctor") {
         if (doctorTarget === "antigravity") {
-            const report = runAntigravityDoctor({ runningVersion: VERSION });
+            if (doctorFix) {
+                console.error("bili: doctor antigravity is read-only and does not support --fix");
+                process.exit(2);
+            }
+            const report = await runAntigravityDoctor({ runningVersion: VERSION });
             process.stdout.write(doctorJson ? JSON.stringify(report, null, 2) + "\n" : renderAntigravityDoctorReport(report));
             if (report.verdict === "error") process.exitCode = 1;
             return;

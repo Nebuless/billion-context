@@ -429,6 +429,7 @@ interface AntigravityDoctorReport {
     binary: {
         command: string;
         found: boolean;
+        probeOk: boolean;
         version?: string;
         supportsNoServer: boolean;
     };
@@ -451,23 +452,91 @@ interface AntigravityDoctorReport {
     findings: AntigravityDoctorFinding[];
 }
 
-export function runAntigravityDoctor(opts?: {
+function scrubDoctorUrl(raw: string): string {
+    try {
+        const u = new URL(raw);
+        if (u.username || u.password) {
+            u.username = "";
+            u.password = "";
+        }
+        if (u.search) u.search = "";
+        return u.toString().replace(/\/$/, raw.endsWith("/") ? "/" : "");
+    } catch {
+        return raw.replace(/([a-z][a-z0-9+.-]*:\/\/)([^/@\s]+)@/gi, "$1[REDACTED]@");
+    }
+}
+
+function resolveAntigravityDoctorBinary(requested: string, homeDir: string, env: NodeJS.ProcessEnv): string {
+    if (requested !== "agy") return requested;
+    const candidates: string[] = [];
+    if (process.platform === "win32") {
+        const localAppData = env.LOCALAPPDATA;
+        if (localAppData) candidates.push(path.join(localAppData, "agy", "bin", "agy.exe"));
+    } else {
+        candidates.push(path.join(homeDir, ".local", "bin", "agy"));
+    }
+    // Prefer PATH lookup first if present, else fall back to known install dirs.
+    const pathEntries = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+    for (const dir of pathEntries) {
+        const full = path.join(dir, process.platform === "win32" ? "agy.exe" : "agy");
+        try {
+            if (fs.statSync(full).isFile()) return full;
+        } catch { /* continue */ }
+    }
+    for (const cand of candidates) {
+        try {
+            if (fs.statSync(cand).isFile()) return cand;
+        } catch { /* continue */ }
+    }
+    return requested;
+}
+
+async function fetchDaemonHealth(
+    port: number,
+    fetchImpl: typeof fetch,
+): Promise<{ pid?: number; version?: string } | null> {
+    try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1000);
+        try {
+            const resp = await fetchImpl(`http://127.0.0.1:${port}/__bili/health`, { signal: ctrl.signal });
+            if (!resp.ok) return null;
+            const body = (await resp.json()) as { pid?: unknown; version?: unknown };
+            return {
+                pid: typeof body.pid === "number" ? body.pid : undefined,
+                version: typeof body.version === "string" ? body.version : undefined,
+            };
+        } finally {
+            clearTimeout(timer);
+        }
+    } catch {
+        return null;
+    }
+}
+
+export async function runAntigravityDoctor(opts?: {
     runningVersion?: string;
     env?: NodeJS.ProcessEnv;
     homeDir?: string;
     cwd?: string;
     binary?: string;
     spawnSyncImpl?: typeof nodeSpawnSync;
-}): AntigravityDoctorReport {
+    fetchImpl?: typeof fetch;
+}): Promise<AntigravityDoctorReport> {
     const env = opts?.env ?? process.env;
     const homeDir = opts?.homeDir ?? os.homedir();
     const cwd = opts?.cwd ?? process.cwd();
-    const binary = opts?.binary ?? "agy";
+    const requestedBinary = opts?.binary ?? "agy";
+    const binary = opts?.spawnSyncImpl
+        ? requestedBinary
+        : resolveAntigravityDoctorBinary(requestedBinary, homeDir, env);
     const runSpawn = opts?.spawnSyncImpl ?? nodeSpawnSync;
+    const fetchImpl = opts?.fetchImpl ?? fetch;
     const findings: AntigravityDoctorFinding[] = [];
 
     // 1. Binary check + --version + --no-server capability
     let found = false;
+    let probeOk = false;
     let version: string | undefined;
     try {
         const res = runSpawn(binary, ["--version"], {
@@ -476,48 +545,89 @@ export function runAntigravityDoctor(opts?: {
             stdio: ["ignore", "pipe", "pipe"],
         });
         const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
-        if (errCode !== "ENOENT") {
+        if (errCode === "ENOENT") {
+            found = false;
+        } else if (res.error) {
+            found = false;
+            findings.push({
+                level: "error",
+                code: "binary_probe_failed",
+                message: `Failed to execute "${binary} --version": ${res.error.message}`,
+            });
+        } else if (res.status !== 0) {
             found = true;
+            const errOut = `${res.stderr ?? ""}\n${res.stdout ?? ""}`.trim().split(/\r?\n/).find(Boolean);
+            findings.push({
+                level: "error",
+                code: "binary_probe_failed",
+                message: `"${binary} --version" exited with status ${res.status ?? "null"}${errOut ? `: ${errOut}` : ""}.`,
+            });
+        } else {
+            found = true;
+            probeOk = true;
             const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
             const firstLine = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
             if (firstLine) version = firstLine;
         }
-    } catch {
-        // treated as not found
-    }
-
-    const supportsNoServer = found
-        ? (opts?.spawnSyncImpl
-            ? (() => {
-                try {
-                    const help = runSpawn(binary, ["--help"], {
-                        encoding: "utf8",
-                        timeout: 5000,
-                        stdio: ["ignore", "pipe", "pipe"],
-                    });
-                    return /--no-server\b/.test(`${help.stdout ?? ""}\n${help.stderr ?? ""}`);
-                } catch {
-                    return false;
-                }
-            })()
-            : antigravitySupportsNoServer(binary, []))
-        : false;
-
-    if (!found) {
-        findings.push({ level: "error", code: "binary_missing", message: `Antigravity binary "${binary}" was not found on PATH.` });
-    } else if (!supportsNoServer) {
+    } catch (e) {
         findings.push({
-            level: "warn",
-            code: "no_server_unsupported",
-            message: `"${binary} --help" does not advertise --no-server; shared agy daemon may bypass bili proxy.`,
+            level: "error",
+            code: "binary_probe_failed",
+            message: `Failed to execute "${binary} --version": ${e instanceof Error ? e.message : String(e)}`,
         });
     }
 
-    // 2. Routing & compaction config
+    let supportsNoServer = false;
+    if (!found && !findings.some((f) => f.code === "binary_probe_failed")) {
+        findings.push({ level: "error", code: "binary_missing", message: `Antigravity binary "${binary}" was not found on PATH or standard install locations.` });
+    } else if (probeOk) {
+        if (opts?.spawnSyncImpl) {
+            try {
+                const help = runSpawn(binary, ["--help"], {
+                    encoding: "utf8",
+                    timeout: 5000,
+                    stdio: ["ignore", "pipe", "pipe"],
+                });
+                if (help.error || help.status !== 0) {
+                    findings.push({
+                        level: "warn",
+                        code: "help_probe_failed",
+                        message: `"${binary} --help" did not exit cleanly (status=${help.status ?? "null"}); could not verify --no-server support.`,
+                    });
+                } else {
+                    supportsNoServer = /--no-server\b/.test(`${help.stdout ?? ""}\n${help.stderr ?? ""}`);
+                    if (!supportsNoServer) {
+                        findings.push({
+                            level: "warn",
+                            code: "no_server_unsupported",
+                            message: `"${binary} --help" does not advertise --no-server; shared agy daemon may bypass bili proxy.`,
+                        });
+                    }
+                }
+            } catch {
+                findings.push({
+                    level: "warn",
+                    code: "help_probe_failed",
+                    message: `Failed to probe "${binary} --help" for --no-server support.`,
+                });
+            }
+        } else {
+            supportsNoServer = antigravitySupportsNoServer(binary, []);
+            if (!supportsNoServer) {
+                findings.push({
+                    level: "warn",
+                    code: "no_server_unsupported",
+                    message: `"${binary} --help" does not advertise --no-server; shared agy daemon may bypass bili proxy.`,
+                });
+            }
+        }
+    }
+
+    // 2. Routing & compaction config (with credential scrubbing on URLs)
     const agyCfg = readAntigravityEnvConfig(env, homeDir, [], cwd);
     const mode: "cloudcode" | "gemini-api" | "enterprise-gateway" = agyCfg.gatewayUrl
         ? "enterprise-gateway"
-        : agyCfg.geminiBaseUrl
+        : (agyCfg.geminiBaseUrl || agyCfg.geminiApiMode)
             ? "gemini-api"
             : "cloudcode";
     const autoCompactOverride = env.AGY_CLI_AUTO_COMPACT_OVERRIDE?.trim() || undefined;
@@ -529,15 +639,18 @@ export function runAntigravityDoctor(opts?: {
         });
     }
 
-    // 3. TLS CA cert env vars
+    // 3. TLS CA cert env vars (must be regular readable files, not directories)
     const caFiles: Array<{ envVar: string; path: string; readable: boolean }> = [];
     for (const envVar of ["AGY_LLM_GATEWAY_CA_CERT", "AGY_CA_CERT", "NODE_EXTRA_CA_CERTS"]) {
         const raw = env[envVar]?.trim();
         if (!raw) continue;
         let readable = false;
         try {
-            fs.accessSync(raw, fs.constants.R_OK);
-            readable = true;
+            const st = fs.statSync(raw);
+            if (st.isFile()) {
+                fs.accessSync(raw, fs.constants.R_OK);
+                readable = true;
+            }
         } catch {
             readable = false;
         }
@@ -546,29 +659,19 @@ export function runAntigravityDoctor(opts?: {
             findings.push({
                 level: "error",
                 code: "ca_file_unreadable",
-                message: `${envVar} points to unreadable file: ${raw}`,
+                message: `${envVar} does not point to a readable regular file: ${raw}`,
             });
         }
     }
 
-    // 4. Running bili daemons
+    // 4. Running bili daemons — query live /__bili/health and verify PID
     const runningVersion = opts?.runningVersion ?? "unknown";
     const alive = listInstances().filter((i) => isPidAlive(i.pid));
     const versionMismatches: Array<{ pid: number; port: number; version?: string }> = [];
     for (const inst of alive) {
-        let procVersion: string | undefined;
-        const script = procMainScript(inst.pid);
-        if (script) {
-            try {
-                const pkgPath = path.resolve(path.dirname(script), "..", "package.json");
-                const raw = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: unknown };
-                if (typeof raw.version === "string") procVersion = raw.version;
-            } catch {
-                // ignore unreadable package.json
-            }
-        }
-        if (procVersion && runningVersion !== "unknown" && procVersion !== runningVersion) {
-            versionMismatches.push({ pid: inst.pid, port: inst.port, version: procVersion });
+        const health = await fetchDaemonHealth(inst.port, fetchImpl);
+        if (health && health.pid === inst.pid && health.version && runningVersion !== "unknown" && health.version !== runningVersion) {
+            versionMismatches.push({ pid: inst.pid, port: inst.port, version: health.version });
         }
     }
     if (versionMismatches.length > 0) {
@@ -588,13 +691,14 @@ export function runAntigravityDoctor(opts?: {
             ? "warn"
             : "ok";
 
+    const rawBaseUrl = agyCfg.baseUrl ?? "https://daily-cloudcode-pa.googleapis.com";
     return {
-        binary: { command: binary, found, ...(version ? { version } : {}), supportsNoServer },
+        binary: { command: binary, found, probeOk, ...(version ? { version } : {}), supportsNoServer },
         routing: {
             mode,
-            baseUrl: agyCfg.baseUrl ?? "https://daily-cloudcode-pa.googleapis.com",
-            ...(agyCfg.geminiBaseUrl ? { geminiBaseUrl: agyCfg.geminiBaseUrl } : {}),
-            ...(agyCfg.gatewayUrl ? { gatewayUrl: agyCfg.gatewayUrl } : {}),
+            baseUrl: scrubDoctorUrl(rawBaseUrl),
+            ...(agyCfg.geminiBaseUrl ? { geminiBaseUrl: scrubDoctorUrl(agyCfg.geminiBaseUrl) } : {}),
+            ...(agyCfg.gatewayUrl ? { gatewayUrl: scrubDoctorUrl(agyCfg.gatewayUrl) } : {}),
             ...(autoCompactOverride ? { autoCompactOverride } : {}),
         },
         tls: { caFiles },
@@ -607,7 +711,12 @@ export function runAntigravityDoctor(opts?: {
 export function renderAntigravityDoctorReport(report: AntigravityDoctorReport): string {
     const lines: string[] = [];
     lines.push(`bili doctor antigravity — verdict: ${report.verdict.toUpperCase()}`);
-    lines.push(`  binary:  ${report.binary.command} (${report.binary.found ? (report.binary.version ?? "found") : "NOT FOUND"}, --no-server=${report.binary.supportsNoServer ? "yes" : "no"})`);
+    const binStatus = !report.binary.found
+        ? "NOT FOUND"
+        : !report.binary.probeOk
+            ? "PROBE FAILED"
+            : (report.binary.version ?? "found");
+    lines.push(`  binary:  ${report.binary.command} (${binStatus}, --no-server=${report.binary.supportsNoServer ? "yes" : "no"})`);
     lines.push(`  routing: mode=${report.routing.mode} baseUrl=${report.routing.baseUrl}`);
     if (report.routing.geminiBaseUrl) lines.push(`           geminiBaseUrl=${report.routing.geminiBaseUrl}`);
     if (report.routing.gatewayUrl) lines.push(`           gatewayUrl=${report.routing.gatewayUrl}`);

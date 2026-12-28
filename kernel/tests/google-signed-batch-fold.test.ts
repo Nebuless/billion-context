@@ -285,3 +285,22 @@ test("coreToGoogle repairs unsigned active-turn call on unknown model alias when
   assert.equal(modelTurns[0]?.parts[0]?.thoughtSignature, "sig-turn-1");
   assert.equal(modelTurns[1]?.parts[0]?.thoughtSignature, "skip_thought_signature_validator");
 });
+
+test("coreToGoogle data-driven fallback does not retroactively rewrite an earlier unsigned call when a later step is signed", () => {
+  const step1 = [
+    { role: "user", parts: [{ text: "run commands" }] },
+    { role: "model", parts: [{ functionCall: { name: "run_command", args: { cmd: "echo 1" } } }] },
+    { role: "user", parts: [{ functionResponse: { name: "run_command", response: { output: "1" } } }] },
+  ];
+  const step2 = [
+    ...step1,
+    {
+      role: "model",
+      parts: [{ functionCall: { name: "run_command", args: { cmd: "echo 2" } }, thoughtSignature: "sig-2" }],
+    },
+    { role: "user", parts: [{ functionResponse: { name: "run_command", response: { output: "2" } } }] },
+  ];
+  const out1 = coreToGoogle(googleToCore({ contents: step1 }).msgs, { model: "gemini-krypton-preview" });
+  const out2 = coreToGoogle(googleToCore({ contents: step2 }).msgs, { model: "gemini-krypton-preview" });
+  assert.deepStrictEqual(out2.slice(0, out1.length), out1);
+});
