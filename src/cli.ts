@@ -65,6 +65,7 @@ import { installPackFromNpm, removePackFile } from "./pack-install.js";
 import { listResolvedPacks } from "./compress-settings.js";
 import { renderJson, renderText, runDiff } from "./acp-cache-diff.js";
 import { fixDshLedgers, renderDoctorReport, renderLedgerFixReport, runDoctor } from "./doctor.js";
+import { listDiagnostics, pruneDiagnostics, type DiagnosticSeverity } from "./diagnostics.js";
 import { VERSION, PACKAGE_NAME, BUILD_COMMIT } from "./version.js";
 
 const HELP = `bili ${VERSION} — billion-context proxy
@@ -154,6 +155,7 @@ Usage:
                                    when that ref is already installed — bili install
                                    status shows what is installed from where
   bili doctor                      audit every install lane: versions, owners,
+  bili diagnostics [--prune]       inspect or prune ~/.bili/diagnostics records
                                     freshness vs registry, running proxy processes
                                     (read-only; --json for machine-readable output);
                                     --fix converges drifted dsh-profile ledgers
@@ -250,7 +252,7 @@ Docs: https://github.com/ranxianglei/billion-context
 `;
 
 type Parsed = {
-    command: "start" | "update" | "pin" | "unpin" | "install" | "doctor" | "help" | "version" | "launch" | "test" | "export" | "plugin-register" | "mcp" | "plugin" | "acp-cache" | "sessions" | "storage" | "pack";
+    command: "start" | "update" | "pin" | "unpin" | "install" | "doctor" | "diagnostics" | "help" | "version" | "launch" | "test" | "export" | "plugin-register" | "mcp" | "plugin" | "acp-cache" | "sessions" | "storage" | "pack";
     client?: ClientName;
     clientArgs: string[];
     mitmDomains: string[];
@@ -301,6 +303,8 @@ type Parsed = {
     jsonOutput?: boolean;
     doctorJson?: boolean;
     doctorFix?: boolean;
+    diagnosticsPrune?: boolean;
+    diagnosticsSeverity?: DiagnosticSeverity;
 };
 
 export function parseArgs(argv: string[]): Parsed {
@@ -353,6 +357,8 @@ export function parseArgs(argv: string[]): Parsed {
     let installDuration: string | undefined;
     let installStatusCmd = false;
     let doctorFix = false;
+    let diagnosticsPrune = false;
+    let diagnosticsSeverity: DiagnosticSeverity | undefined;
 
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i]!;
@@ -461,6 +467,19 @@ export function parseArgs(argv: string[]): Parsed {
             case "--fix":
                 doctorFix = true;
                 break;
+            case "--prune":
+                diagnosticsPrune = true;
+                break;
+            case "--severity": {
+                const val = argv[++i];
+                if (val === "error" || val === "warning" || val === "info") {
+                    diagnosticsSeverity = val;
+                } else {
+                    console.error("bili: --severity must be error, warning, or info");
+                    process.exit(2);
+                }
+                break;
+            }
             case "--no-vacuum":
                 sessionsNoVacuum = true;
                 break;
@@ -622,6 +641,8 @@ export function parseArgs(argv: string[]): Parsed {
             }
         } else if (cmd === "doctor") {
             command = "doctor";
+        } else if (cmd === "diagnostics") {
+            command = "diagnostics";
         } else if (cmd === "export") {
             command = "export";
             exportSelector = positional[1];
@@ -769,11 +790,11 @@ export function parseArgs(argv: string[]): Parsed {
 
     if (command === "plugin" && commandForce) pluginForce = true;
 
-    return { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, packAction, packSpec, packProject, packForce };
+    return { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, diagnosticsPrune, diagnosticsSeverity, packAction, packSpec, packProject, packForce };
 }
 
 export async function main(): Promise<void> {
-    const { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, packAction, packSpec, packProject, packForce } = parseArgs(process.argv.slice(2));
+    const { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, diagnosticsPrune, diagnosticsSeverity, packAction, packSpec, packProject, packForce } = parseArgs(process.argv.slice(2));
     // -c/--config fail-fast: a bare NAME that resolves to a missing
     // <configDir>/NAME.json names the typo + the available siblings instead of
     // silently starting on an empty config (see paths.ts for path behavior).
@@ -982,6 +1003,22 @@ export async function main(): Promise<void> {
         } catch (error) {
             console.error(`bili ${command}: ${error instanceof Error ? error.message : String(error)}`);
             process.exit(1);
+        }
+        return;
+    }
+    if (command === "diagnostics") {
+        const pruneResult = diagnosticsPrune ? pruneDiagnostics() : undefined;
+        const summary = listDiagnostics({ severity: diagnosticsSeverity });
+        if (jsonOutput) {
+            console.log(JSON.stringify({ ...summary, ...(pruneResult ? { pruned: pruneResult } : {}) }, null, 2));
+        } else {
+            if (pruneResult) {
+                console.log(`Pruned diagnostics: ${pruneResult.removedExpired} expired, ${pruneResult.removedForCap} over cap (${pruneResult.remainingFiles} remaining, ${pruneResult.remainingBytes} bytes)`);
+            }
+            console.log(`Diagnostics (${summary.rootDir}): ${summary.retainedCount} retained (${summary.bySeverity.error} error, ${summary.bySeverity.warning} warning, ${summary.bySeverity.info} info), ${summary.totalBytes} bytes`);
+            for (const rec of summary.records.slice(0, 20)) {
+                console.log(`  [${rec.severity}] ${rec.ts} ${rec.id} ${rec.provider}/${rec.model} (${rec.category}): ${rec.reason}`);
+            }
         }
         return;
     }
