@@ -1676,7 +1676,7 @@ export async function runSessionBindingPhase(ctx: HandlePhaseContext): Promise<H
     const googleIdentity = protocol === "google"
         ? preferZedThreadIdIdentity(
               {
-                  value: v1ConvId ?? googleSignal,
+                  value: convHeader ? googleSignal : (v1ConvId ?? googleSignal),
                   source: v1ConvId || convHeader ? ("header" as const) : ("content-fingerprint" as const),
                   clientProvided: !!v1ConvId || !!convHeader,
               },

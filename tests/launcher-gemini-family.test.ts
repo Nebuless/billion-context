@@ -256,6 +256,10 @@ test("antigravityRunModePinned: pins management subcommands and explicit server 
     assert.equal(antigravityRunModePinned(["--output-format", "json", "-p", "status"]), false);
     assert.equal(antigravityRunModePinned(["--no-server", "acp"]), true);
     assert.equal(antigravityRunModePinned(["acp", "--no-server"]), true);
+    assert.equal(antigravityRunModePinned(["-server"]), true);
+    assert.equal(antigravityRunModePinned(["-server=http://127.0.0.1:9999"]), true);
+    assert.equal(antigravityRunModePinned(["-no-server"]), true);
+    assert.equal(antigravityRunModePinned(["--no-server=true"]), true);
     assert.equal(antigravityRunModePinned(["--server"]), true);
     assert.equal(antigravityRunModePinned(["server", "status"]), true);
     assert.equal(antigravityRunModePinned(["--remote-agent", "server", "status"]), true);

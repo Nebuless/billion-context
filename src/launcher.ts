@@ -3783,8 +3783,11 @@ export function antigravityRunModePinned(args: readonly string[]): boolean {
     let hasPromptFlag = false;
     for (let i = 0; i < args.length; i++) {
         const a = args[i]!;
-        if (a === "--no-server" || a === "--server" || a.startsWith("--server=")) return true;
-        if (a === "-h" || a === "--help" || a === "-v" || a === "--version") return true;
+        if (
+            a === "--no-server" || a === "-no-server" || a.startsWith("--no-server=") || a.startsWith("-no-server=") ||
+            a === "--server" || a === "-server" || a.startsWith("--server=") || a.startsWith("-server=")
+        ) return true;
+        if (a === "-h" || a === "--help" || a === "-help" || a === "-v" || a === "--version" || a === "-version") return true;
         if (a === "--") {
             if (!hasPromptFlag && firstPositional === undefined) firstPositional = args[i + 1];
             break;
