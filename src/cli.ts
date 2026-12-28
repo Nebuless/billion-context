@@ -64,7 +64,7 @@ import { runStorageBackupCommand, runStorageRepairCommand } from "./storage-back
 import { installPackFromNpm, removePackFile } from "./pack-install.js";
 import { listResolvedPacks } from "./compress-settings.js";
 import { renderJson, renderText, runDiff } from "./acp-cache-diff.js";
-import { fixDshLedgers, renderDoctorReport, renderLedgerFixReport, runDoctor } from "./doctor.js";
+import { fixDshLedgers, renderAntigravityDoctorReport, renderDoctorReport, renderLedgerFixReport, runAntigravityDoctor, runDoctor } from "./doctor.js";
 import { listDiagnostics, pruneDiagnostics, type DiagnosticSeverity } from "./diagnostics.js";
 import { VERSION, PACKAGE_NAME, BUILD_COMMIT } from "./version.js";
 
@@ -303,6 +303,7 @@ type Parsed = {
     jsonOutput?: boolean;
     doctorJson?: boolean;
     doctorFix?: boolean;
+    doctorTarget?: string;
     diagnosticsPrune?: boolean;
     diagnosticsSeverity?: DiagnosticSeverity;
 };
@@ -357,6 +358,7 @@ export function parseArgs(argv: string[]): Parsed {
     let installDuration: string | undefined;
     let installStatusCmd = false;
     let doctorFix = false;
+    let doctorTarget: string | undefined;
     let diagnosticsPrune = false;
     let diagnosticsSeverity: DiagnosticSeverity | undefined;
 
@@ -641,6 +643,17 @@ export function parseArgs(argv: string[]): Parsed {
             }
         } else if (cmd === "doctor") {
             command = "doctor";
+            if (positional.length > 2) {
+                console.error(`bili: unexpected argument for doctor: ${positional[2]}`);
+                process.exit(2);
+            }
+            if (positional[1] !== undefined) {
+                if (positional[1] !== "antigravity" && positional[1] !== "agy") {
+                    console.error(`bili: unknown doctor target "${positional[1]}" (supported: antigravity)`);
+                    process.exit(2);
+                }
+                doctorTarget = "antigravity";
+            }
         } else if (cmd === "diagnostics") {
             command = "diagnostics";
             if (positional.length > 1) {
@@ -794,11 +807,11 @@ export function parseArgs(argv: string[]): Parsed {
 
     if (command === "plugin" && commandForce) pluginForce = true;
 
-    return { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, diagnosticsPrune, diagnosticsSeverity, packAction, packSpec, packProject, packForce };
+    return { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, doctorTarget, diagnosticsPrune, diagnosticsSeverity, packAction, packSpec, packProject, packForce };
 }
 
 export async function main(): Promise<void> {
-    const { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, diagnosticsPrune, diagnosticsSeverity, packAction, packSpec, packProject, packForce } = parseArgs(process.argv.slice(2));
+    const { command, client, clientArgs, mitmDomains, overrides, updateVersion, updateForce, pinDuration, pinClear, installRef, installDuration, installStatusCmd, installForce, exportSelector, exportOutput, exportFull, exportJsonl, registerConversationId, pluginAction, pluginAgent, pluginWithMcp, pluginSpec, pluginForce, pluginHome, acpCacheDir, acpCacheLog, acpCacheNoLog, acpCacheSession, sessionsSub, sessionsTarget, sessionsNoVacuum, sessionsApply, sessionsRestoreTarget, storageDays, storageVacuum, storageDryRun, storageSub, storageKeep, storageFrom, jsonOutput, doctorJson, doctorFix, doctorTarget, diagnosticsPrune, diagnosticsSeverity, packAction, packSpec, packProject, packForce } = parseArgs(process.argv.slice(2));
     // -c/--config fail-fast: a bare NAME that resolves to a missing
     // <configDir>/NAME.json names the typo + the available siblings instead of
     // silently starting on an empty config (see paths.ts for path behavior).
@@ -1035,6 +1048,12 @@ export async function main(): Promise<void> {
         return;
     }
     if (command === "doctor") {
+        if (doctorTarget === "antigravity") {
+            const report = runAntigravityDoctor({ runningVersion: VERSION });
+            process.stdout.write(doctorJson ? JSON.stringify(report, null, 2) + "\n" : renderAntigravityDoctorReport(report));
+            if (report.verdict === "error") process.exitCode = 1;
+            return;
+        }
         // Read-only lane audit (#1235). Same egress/channel wiring as `bili
         // update` so the registry freshness check honors -F and updateTag.
         for (const [k, v] of Object.entries(overrides)) {

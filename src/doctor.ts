@@ -8,6 +8,10 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
+import { readAntigravityEnvConfig } from "./client-config.js";
+import { antigravitySupportsNoServer } from "./launcher.js";
 import { isPidAlive, listInstances, procMainScript } from "./instance.js";
 import { PLUGIN_AGENTS, UPDATE_CHANNEL, claudeDesktopPresent, detectOpencodeMajor, inspectLanePresence, inspectOpencodeClaudeAgent, isBiliClaudeBaseUrl, opencodeClaudeAgentBaseUrl, type PluginAgent } from "./plugin-install.js";
 import { findInstallDir, fetchRegistryVersion, hostManagedInstall, isGitWorkingTree, isVersionNewer, lastUpdateCheckTime, normalizeUpdateTag, staleInstallStatus } from "./update.js";
@@ -412,5 +416,211 @@ export function renderLedgerFixReport(rows: DshLedgerFixRow[]): string {
     }
     lines.push("");
     lines.push("rerun 'bili doctor' to confirm every profile is clean");
+    return lines.join("\n") + "\n";
+}
+
+interface AntigravityDoctorFinding {
+    level: "ok" | "warn" | "error";
+    code: string;
+    message: string;
+}
+
+interface AntigravityDoctorReport {
+    binary: {
+        command: string;
+        found: boolean;
+        version?: string;
+        supportsNoServer: boolean;
+    };
+    routing: {
+        mode: "cloudcode" | "gemini-api" | "enterprise-gateway";
+        baseUrl: string;
+        geminiBaseUrl?: string;
+        gatewayUrl?: string;
+        autoCompactOverride?: string;
+    };
+    tls: {
+        caFiles: Array<{ envVar: string; path: string; readable: boolean }>;
+    };
+    daemon: {
+        runningVersion: string;
+        aliveCount: number;
+        versionMismatches: Array<{ pid: number; port: number; version?: string }>;
+    };
+    verdict: "ok" | "warn" | "error";
+    findings: AntigravityDoctorFinding[];
+}
+
+export function runAntigravityDoctor(opts?: {
+    runningVersion?: string;
+    env?: NodeJS.ProcessEnv;
+    homeDir?: string;
+    cwd?: string;
+    binary?: string;
+    spawnSyncImpl?: typeof nodeSpawnSync;
+}): AntigravityDoctorReport {
+    const env = opts?.env ?? process.env;
+    const homeDir = opts?.homeDir ?? os.homedir();
+    const cwd = opts?.cwd ?? process.cwd();
+    const binary = opts?.binary ?? "agy";
+    const runSpawn = opts?.spawnSyncImpl ?? nodeSpawnSync;
+    const findings: AntigravityDoctorFinding[] = [];
+
+    // 1. Binary check + --version + --no-server capability
+    let found = false;
+    let version: string | undefined;
+    try {
+        const res = runSpawn(binary, ["--version"], {
+            encoding: "utf8",
+            timeout: 5000,
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+        const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+        if (errCode !== "ENOENT") {
+            found = true;
+            const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
+            const firstLine = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+            if (firstLine) version = firstLine;
+        }
+    } catch {
+        // treated as not found
+    }
+
+    const supportsNoServer = found
+        ? (opts?.spawnSyncImpl
+            ? (() => {
+                try {
+                    const help = runSpawn(binary, ["--help"], {
+                        encoding: "utf8",
+                        timeout: 5000,
+                        stdio: ["ignore", "pipe", "pipe"],
+                    });
+                    return /--no-server\b/.test(`${help.stdout ?? ""}\n${help.stderr ?? ""}`);
+                } catch {
+                    return false;
+                }
+            })()
+            : antigravitySupportsNoServer(binary, []))
+        : false;
+
+    if (!found) {
+        findings.push({ level: "error", code: "binary_missing", message: `Antigravity binary "${binary}" was not found on PATH.` });
+    } else if (!supportsNoServer) {
+        findings.push({
+            level: "warn",
+            code: "no_server_unsupported",
+            message: `"${binary} --help" does not advertise --no-server; shared agy daemon may bypass bili proxy.`,
+        });
+    }
+
+    // 2. Routing & compaction config
+    const agyCfg = readAntigravityEnvConfig(env, homeDir, [], cwd);
+    const mode: "cloudcode" | "gemini-api" | "enterprise-gateway" = agyCfg.gatewayUrl
+        ? "enterprise-gateway"
+        : agyCfg.geminiBaseUrl
+            ? "gemini-api"
+            : "cloudcode";
+    const autoCompactOverride = env.AGY_CLI_AUTO_COMPACT_OVERRIDE?.trim() || undefined;
+    if (autoCompactOverride && autoCompactOverride !== "100%") {
+        findings.push({
+            level: "warn",
+            code: "auto_compact_override_custom",
+            message: `AGY_CLI_AUTO_COMPACT_OVERRIDE is set to "${autoCompactOverride}" (bili defaults it to 100% when unset so lossless folding runs first).`,
+        });
+    }
+
+    // 3. TLS CA cert env vars
+    const caFiles: Array<{ envVar: string; path: string; readable: boolean }> = [];
+    for (const envVar of ["AGY_LLM_GATEWAY_CA_CERT", "AGY_CA_CERT", "NODE_EXTRA_CA_CERTS"]) {
+        const raw = env[envVar]?.trim();
+        if (!raw) continue;
+        let readable = false;
+        try {
+            fs.accessSync(raw, fs.constants.R_OK);
+            readable = true;
+        } catch {
+            readable = false;
+        }
+        caFiles.push({ envVar, path: raw, readable });
+        if (!readable) {
+            findings.push({
+                level: "error",
+                code: "ca_file_unreadable",
+                message: `${envVar} points to unreadable file: ${raw}`,
+            });
+        }
+    }
+
+    // 4. Running bili daemons
+    const runningVersion = opts?.runningVersion ?? "unknown";
+    const alive = listInstances().filter((i) => isPidAlive(i.pid));
+    const versionMismatches: Array<{ pid: number; port: number; version?: string }> = [];
+    for (const inst of alive) {
+        let procVersion: string | undefined;
+        const script = procMainScript(inst.pid);
+        if (script) {
+            try {
+                const pkgPath = path.resolve(path.dirname(script), "..", "package.json");
+                const raw = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: unknown };
+                if (typeof raw.version === "string") procVersion = raw.version;
+            } catch {
+                // ignore unreadable package.json
+            }
+        }
+        if (procVersion && runningVersion !== "unknown" && procVersion !== runningVersion) {
+            versionMismatches.push({ pid: inst.pid, port: inst.port, version: procVersion });
+        }
+    }
+    if (versionMismatches.length > 0) {
+        findings.push({
+            level: "warn",
+            code: "daemon_version_mismatch",
+            message: `${versionMismatches.length} running bili daemon(s) differ from CLI version ${runningVersion}; restart daemon(s) to pick up fixes.`,
+        });
+    }
+
+    if (findings.length === 0) {
+        findings.push({ level: "ok", code: "ok", message: "Antigravity integration looks healthy." });
+    }
+    const verdict: "ok" | "warn" | "error" = findings.some((f) => f.level === "error")
+        ? "error"
+        : findings.some((f) => f.level === "warn")
+            ? "warn"
+            : "ok";
+
+    return {
+        binary: { command: binary, found, ...(version ? { version } : {}), supportsNoServer },
+        routing: {
+            mode,
+            baseUrl: agyCfg.baseUrl ?? "https://daily-cloudcode-pa.googleapis.com",
+            ...(agyCfg.geminiBaseUrl ? { geminiBaseUrl: agyCfg.geminiBaseUrl } : {}),
+            ...(agyCfg.gatewayUrl ? { gatewayUrl: agyCfg.gatewayUrl } : {}),
+            ...(autoCompactOverride ? { autoCompactOverride } : {}),
+        },
+        tls: { caFiles },
+        daemon: { runningVersion, aliveCount: alive.length, versionMismatches },
+        verdict,
+        findings,
+    };
+}
+
+export function renderAntigravityDoctorReport(report: AntigravityDoctorReport): string {
+    const lines: string[] = [];
+    lines.push(`bili doctor antigravity — verdict: ${report.verdict.toUpperCase()}`);
+    lines.push(`  binary:  ${report.binary.command} (${report.binary.found ? (report.binary.version ?? "found") : "NOT FOUND"}, --no-server=${report.binary.supportsNoServer ? "yes" : "no"})`);
+    lines.push(`  routing: mode=${report.routing.mode} baseUrl=${report.routing.baseUrl}`);
+    if (report.routing.geminiBaseUrl) lines.push(`           geminiBaseUrl=${report.routing.geminiBaseUrl}`);
+    if (report.routing.gatewayUrl) lines.push(`           gatewayUrl=${report.routing.gatewayUrl}`);
+    lines.push(`           autoCompactOverride=${report.routing.autoCompactOverride ?? "100% (bili launch default)"}`);
+    if (report.tls.caFiles.length > 0) {
+        for (const ca of report.tls.caFiles) {
+            lines.push(`  tls:     ${ca.envVar}=${ca.path} (${ca.readable ? "readable" : "UNREADABLE"})`);
+        }
+    }
+    lines.push(`  daemon:  cli=${report.daemon.runningVersion} alive=${report.daemon.aliveCount} mismatches=${report.daemon.versionMismatches.length}`);
+    for (const f of report.findings) {
+        const tag = f.level === "error" ? "ERROR" : f.level === "warn" ? "WARN" : "OK";
+        lines.push(`  [${tag}] ${f.code}: ${f.message}`);
+    }
     return lines.join("\n") + "\n";
 }

@@ -361,6 +361,7 @@ export function normalizeGoogleUserPartOrder(
 
 const SIGNING_GEMINI_MODEL =
   /(?:^|\/)gemini-(?:[3-9]|\d{2,}|(?:[a-z]+-)+latest$|helium|neon|carbon|hydrogen|argon|pro-orchestrator|flash-worker)(?:[.-]|$)/i;
+const NON_SIGNING_GEMINI_MODEL = /(?:^|\/)gemini-[12](?:[.-]|$)/i;
 const GOOGLE_SIGNATURE_BYPASS = "skip_thought_signature_validator";
 
 /** Rebuild Gemini `contents` from kernel messages. Runs of same-side cores
@@ -389,8 +390,8 @@ export function coreToGoogle(
 ): GoogleContent[] {
   const out: GoogleContent[] = [];
   const modelName = opts?.model ?? "";
-  const requiresSignature =
-    SIGNING_GEMINI_MODEL.test(modelName) && !CLAUDE_WIRE_MODEL.test(modelName);
+  const isClaudeWire = CLAUDE_WIRE_MODEL.test(modelName);
+  const modelRequiresSignature = !isClaudeWire && SIGNING_GEMINI_MODEL.test(modelName);
   let model: {
     reasoning: GooglePart[];
     text: GooglePart[];
@@ -432,6 +433,26 @@ export function coreToGoogle(
   }
   flushModel();
   flushUser();
+  // Data-driven fallback: if a named non-Claude, non-Gemini-1/2 model already
+  // carries a thoughtSignature on a functionCall part in this conversation,
+  // the upstream enforces functionCall thought signatures even when its model
+  // alias is not yet listed in SIGNING_GEMINI_MODEL.
+  const hasObservedFunctionCallSignature =
+    modelName.length > 0 &&
+    !isClaudeWire &&
+    !NON_SIGNING_GEMINI_MODEL.test(modelName) &&
+    out.some(
+      (c) =>
+        c.role === "model" &&
+        c.parts.some(
+          (p) =>
+            p.functionCall !== undefined &&
+            typeof p.thoughtSignature === "string" &&
+            p.thoughtSignature.length > 0,
+        ),
+    );
+  const requiresSignature =
+    modelRequiresSignature || hasObservedFunctionCallSignature;
   if (requiresSignature) {
     // Gemini validates the first call in each step since the latest user input.
     // Tool results alone continue that turn; earlier turns must stay cache-stable.

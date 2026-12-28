@@ -251,3 +251,37 @@ test("rebuilding a completed Google turn preserves unsigned call bytes", () => {
     JSON.stringify(previous),
   );
 });
+
+test("coreToGoogle repairs unsigned active-turn call on unknown model alias when history has functionCall thoughtSignature", () => {
+  const { msgs: messages } = googleToCore({
+    contents: [
+      { role: "user", parts: [{ text: "run two commands" }] },
+      {
+        role: "model",
+        parts: [
+          {
+            functionCall: { name: "run_command", args: { cmd: "echo 1" } },
+            thoughtSignature: "sig-turn-1",
+          },
+        ],
+      },
+      {
+        role: "user",
+        parts: [{ functionResponse: { name: "run_command", response: { output: "1" } } }],
+      },
+      {
+        role: "model",
+        parts: [{ functionCall: { name: "run_command", args: { cmd: "echo 2" } } }],
+      },
+      {
+        role: "user",
+        parts: [{ functionResponse: { name: "run_command", response: { output: "2" } } }],
+      },
+    ],
+  });
+  const contents = coreToGoogle(messages, { model: "gemini-krypton-preview" });
+  const modelTurns = contents.filter((c) => c.role === "model");
+  assert.equal(modelTurns.length, 2);
+  assert.equal(modelTurns[0]?.parts[0]?.thoughtSignature, "sig-turn-1");
+  assert.equal(modelTurns[1]?.parts[0]?.thoughtSignature, "skip_thought_signature_validator");
+});

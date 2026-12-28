@@ -678,6 +678,8 @@ the four have a base-URL env hook; one doesn't:
    `--mitm-domain <host>`. Best-effort route — a `BLIND TUNNEL WARNING` in the
    log means a host is missing from the whitelist.
 - **`bili antigravity`** — Google Antigravity (#2115). The launcher drives the
+
+Run `bili doctor antigravity` (or `--json`) for a read-only check of the `agy` binary, `--no-server` support, routing mode, CA cert env vars, and running `bili` daemon version.
   official CLI binary **`agy`** (the successor of Gemini CLI, which was
   discontinued in 2026-06; found on `PATH` or at `~/.local/bin/agy`, Windows
   `%LOCALAPPDATA%\agy\bin`). Its model channel lives inside the closed-source
