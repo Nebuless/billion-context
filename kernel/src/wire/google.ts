@@ -361,6 +361,7 @@ export function normalizeGoogleUserPartOrder(
 
 const SIGNING_GEMINI_MODEL =
   /(?:^|\/)gemini-(?:[3-9]|\d{2,}|(?:[a-z]+-)+latest$|helium|neon|carbon|hydrogen|argon|pro-orchestrator|flash-worker)(?:[.-]|$)/i;
+const NON_SIGNING_GEMINI_MODEL = /(?:^|\/)gemini-[12](?:[.-]|$)/i;
 const GOOGLE_SIGNATURE_BYPASS = "skip_thought_signature_validator";
 
 /** Rebuild Gemini `contents` from kernel messages. Runs of same-side cores
@@ -389,8 +390,8 @@ export function coreToGoogle(
 ): GoogleContent[] {
   const out: GoogleContent[] = [];
   const modelName = opts?.model ?? "";
-  const requiresSignature =
-    SIGNING_GEMINI_MODEL.test(modelName) && !CLAUDE_WIRE_MODEL.test(modelName);
+  const isClaudeWire = CLAUDE_WIRE_MODEL.test(modelName);
+  const modelRequiresSignature = !isClaudeWire && SIGNING_GEMINI_MODEL.test(modelName);
   let model: {
     reasoning: GooglePart[];
     text: GooglePart[];
@@ -432,10 +433,34 @@ export function coreToGoogle(
   }
   flushModel();
   flushUser();
-  if (requiresSignature) {
+  // Data-driven fallback: find the earliest model content that carries a
+  // functionCall thoughtSignature on a named non-Claude, non-Gemini-1/2 model.
+  // Only turns strictly AFTER that index (i > firstSignedCallIdx) are repaired
+  // by the fallback so appending a later signed step never retroactively
+  // rewrites an earlier unsigned prefix (preserving upstream prefix cache).
+  let firstSignedCallIdx = -1;
+  if (
+    !modelRequiresSignature &&
+    modelName.length > 0 &&
+    !isClaudeWire &&
+    !NON_SIGNING_GEMINI_MODEL.test(modelName)
+  ) {
+    firstSignedCallIdx = out.findIndex(
+      (c) =>
+        c.role === "model" &&
+        c.parts.some(
+          (p) =>
+            p.functionCall !== undefined &&
+            typeof p.thoughtSignature === "string" &&
+            p.thoughtSignature.length > 0,
+        ),
+    );
+  }
+  if (modelRequiresSignature || firstSignedCallIdx >= 0) {
     // Gemini validates the first call in each step since the latest user input.
     // Tool results alone continue that turn; earlier turns must stay cache-stable.
     for (let i = out.length - 1; i >= 0; i--) {
+      if (!modelRequiresSignature && i <= firstSignedCallIdx) break;
       const content = out[i];
       if (!content) continue;
       if (
