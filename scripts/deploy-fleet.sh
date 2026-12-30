@@ -177,6 +177,24 @@ if parent_env and parent_env.isdigit():
     ppid = int(parent_env)
     if ppid > 0 and ppid != pid and ppid not in candidate_watchers:
         candidate_watchers.append(ppid)
+
+# Refresh live watcher ownership immediately before stopping the daemon so any
+# launcher that attached while `npm install -g` was running is not dropped.
+pre_stop_health_ok = False
+try:
+    with urllib.request.urlopen(f"{origin}/__bili/health", timeout=2) as resp:
+        hdata = json.loads(resp.read().decode("utf-8", "replace"))
+        pre_stop_health_ok = bool(hdata.get("ok"))
+        wd = hdata.get("watchdog") or {}
+        if wd.get("armed"):
+            watchdog_armed = True
+        for w in wd.get("watchers") or []:
+            if isinstance(w, int) and w > 0 and w != pid and w not in candidate_watchers:
+                candidate_watchers.append(w)
+except Exception:
+    pre_stop_health_ok = False
+
+health_ok = health_ok and pre_stop_health_ok
 live_watchers = []
 for w in candidate_watchers:
     try:
@@ -187,15 +205,16 @@ for w in candidate_watchers:
 lane = saved_env.get("BILI_LAUNCHER_LANE")
 launcher_owned = bool(lane) or watchdog_armed
 if launcher_owned and not health_ok:
-    print(f"WARN: pre-install health probe failed for launcher-owned daemon (pid={pid} origin={origin} lane={lane!r}); skipping destructive restart to avoid dropping unknown watchers.")
+    print(f"WARN: health probe failed for launcher-owned daemon (pid={pid} origin={origin} lane={lane!r}); skipping destructive restart to avoid dropping unknown watchers.")
     sys.exit(0)
 print(f"Stopping running bili daemon (pid={pid} args={args} lane={lane!r} watchers={live_watchers})...")
 try:
     os.kill(pid, signal.SIGTERM)
 except ProcessLookupError:
     pass
+stop_polls = max(1, int(os.environ.get("BILI_DEPLOY_STOP_POLLS", "30")))
 still_alive = False
-for _ in range(30):
+for _ in range(stop_polls):
     try:
         os.kill(pid, 0)
         still_alive = True
@@ -218,8 +237,9 @@ elif not launcher_owned:
 with open(os.devnull, "rb") as devnull_r, open(os.devnull, "wb") as devnull_w:
     subprocess.Popen([bili_bin, "start", *args], env=spawn_env, stdin=devnull_r, stdout=devnull_w, stderr=devnull_w, start_new_session=True)
 url = f"{origin}/__bili/health"
+health_polls = max(1, int(os.environ.get("BILI_DEPLOY_HEALTH_POLLS", "25")))
 healthy = False
-for _ in range(25):
+for _ in range(health_polls):
     try:
         with urllib.request.urlopen(url, timeout=1) as resp:
             print(resp.read().decode("utf-8", "replace"))
