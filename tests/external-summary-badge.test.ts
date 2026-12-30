@@ -177,7 +177,7 @@ test("panel header and fetchProxyVersion both surface the build commit", async (
         // git or dist build-info — tolerate that instead of failing there.
         assert.match(status.panel!, /billion-context@\d+\.\d+\.\d+/);
         if (BUILD_COMMIT !== "unknown") {
-            assert.match(status.panel!, new RegExp(`billion-context@\\d+\\.\\d+\\.\\d+ \\(${BUILD_COMMIT}\\)`), "panel header includes the build commit");
+            assert.match(status.panel!, new RegExp(`billion-context@\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)? \\(${BUILD_COMMIT}\\)`), "panel header includes the build commit");
         }
         // fetchProxyVersion feeds armed-idle notices across pi/dsh/opencode —
         // it must return "version (commit)" from the same manifest contract.

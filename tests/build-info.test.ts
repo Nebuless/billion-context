@@ -24,7 +24,7 @@ test("BUILD_COMMIT resolves to a short hash (dev checkout) or explicit unknown",
 
 test("versionWithCommit renders the banner form", () => {
     assert.equal(versionWithCommit(), `${VERSION} (${BUILD_COMMIT})`);
-    assert.match(versionWithCommit(), /^\d+\.\d+\.\d+ \(/);
+    assert.match(versionWithCommit(), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(/);
 });
 
 // #2441: pin the git-fallback exec options so a future "simplification" cannot
@@ -75,7 +75,7 @@ test("--version prints semver plus commit and stays regex-friendly", { skip: !fs
     assert.equal(r.status, 0, `stderr: ${r.stderr}`);
     // First token stays a bare semver (existing consumers match /x.y.z/);
     // the parenthesised commit rides after it.
-    assert.match(r.stdout.trim(), /^\d+\.\d+\.\d+ \([0-9a-f]{7,12}(-dirty)?\)$|^unknown$/);
+    assert.match(r.stdout.trim(), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \([0-9a-f]{7,12}(-dirty)?\)$|^unknown$/);
     assert.ok(r.stdout.trim().startsWith(`${VERSION} `), `stdout must lead with ${VERSION}: ${r.stdout}`);
 });
 
@@ -126,7 +126,7 @@ test("health and overview endpoints expose the commit", { timeout: 90_000, skip:
         await new Promise((r) => setTimeout(r, 250));
     }
     assert.ok(health?.ok, "proxy never became healthy");
-    assert.match(String(health.version), /^\d+\.\d+\.\d+$/);
+    assert.match(String(health.version), /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
     assert.match(String(health.commit), /^([0-9a-f]{7,12})(-dirty)?$|^unknown$/);
     const overview = (await (await fetch(`${origin}/__bili/overview`)).json()) as { commit?: string };
     assert.match(String(overview.commit), /^([0-9a-f]{7,12})(-dirty)?$|^unknown$/);

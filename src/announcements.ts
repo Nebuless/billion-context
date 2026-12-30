@@ -79,6 +79,11 @@ function parseTriple(v: string): [number, number, number] | undefined {
     return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? "0")] : undefined;
 }
 
+function parseVersionTriple(v: string): [number, number, number] | undefined {
+    const m = /^(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?$/.exec(v.trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3] ?? "0")] : undefined;
+}
+
 function cmp(a: [number, number, number], b: [number, number, number]): number {
     for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
     return 0;
@@ -126,7 +131,7 @@ function matcherPredicate(spec: string): ((cur: [number, number, number]) => boo
 }
 
 export function matchesVersion(spec: string, version: string): boolean {
-    const cur = parseTriple(version);
+    const cur = parseVersionTriple(version);
     const pred = matcherPredicate(spec);
     return !!cur && !!pred && pred(cur);
 }
@@ -286,7 +291,7 @@ function loadLocalRecords(): NoticeRecord[] {
  *  local loader and the remote watcher so the two sources cannot drift. */
 export function noticePassesGates(record: NoticeRecord, now: Date, env: NodeJS.ProcessEnv): boolean {
     if (record.versions) {
-        const cur = parseTriple(VERSION);
+        const cur = parseVersionTriple(VERSION);
         if (!cur) return false;
         for (const spec of record.versions) if (!matchesVersion(spec, cur.join("."))) return false;
     }
