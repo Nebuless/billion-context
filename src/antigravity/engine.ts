@@ -24,8 +24,8 @@ import {
     type CoreMessage,
     type ProcessTurnResult,
 } from "acp-kernel";
+import { kernelWarnSink } from "../kernel-warn-channel.js";
 import { estimateModelContextWindow, resolveHandoffThresholds } from "./config.js";
-import { agyLog } from "./paths.js";
 import type { AntigravityStore } from "./store.js";
 import {
     computeAnchoredTokenCount,
@@ -35,10 +35,14 @@ import {
 } from "./transcript.js";
 import type { AntigravityPluginConfig, ConversationRecord } from "./types.js";
 
-const core: CompressionCore = createCore({
-    countTokens: defaultCountTokens,
-    warn: (msg) => agyLog("warn", `[kernel] ${msg}`),
-});
+function buildAntigravityCore(opts: { inlineLane?: boolean } = { inlineLane: true }): CompressionCore {
+    return createCore({
+        countTokens: defaultCountTokens,
+        ...kernelWarnSink(opts.inlineLane === true ? "inline" : "server"),
+    });
+}
+
+const core: CompressionCore = buildAntigravityCore({ inlineLane: true });
 
 export function buildKernelConfig(contextWindow: number, cfg: AntigravityPluginConfig): Config {
     const base = defaultConfig(contextWindow);

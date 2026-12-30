@@ -76,7 +76,7 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
         )
         .map((m) => ({ msg: m, text: stripObjectiveBoilerplate(m.text ?? "") }))
         .filter((x) => x.text.length > 0);
-    const recentObjectives = userMsgs.slice(-3).map(({ msg: m, text }) => {
+    const recentObjectives = userMsgs.slice(Math.max(0, userMsgs.length - 3)).map(({ msg: m, text }) => {
         const ref = session.state.messageRefs.byRaw[m.id] ?? m.id;
         const snippet = text.slice(0, 600);
         return `- (g${conv.generation}:${ref}) ${snippet}`;
