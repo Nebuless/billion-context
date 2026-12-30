@@ -181,6 +181,10 @@ export const LIVE_FILES = [
     // binds no ports and spawns no real children — entry is for the SPAWN_RE
     // tripwire alone (identifier `spawnSyncImpl`), safe under --test-concurrency.
     "tests/doctor-antigravity.test.ts",
+    // Exercises scripts/deploy-fleet.sh restart gates with ephemeral listen(0)
+    // HTTP fixtures and short-lived python3 child fixtures (SIGKILL'd in t.after);
+    // mkdtemp-isolated, no fixed ports.
+    "tests/deploy-fleet-restart.test.ts",
 ];
 
 /** Band width per live file: the zone ladder drifts +1 per EADDRINUSE retry;
