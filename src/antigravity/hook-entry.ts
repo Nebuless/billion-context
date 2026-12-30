@@ -14,7 +14,7 @@ import { syncConversationSession } from "./engine.js";
 import { handlePreInvocation } from "./nudge.js";
 import { handlePostToolUse } from "./offload.js";
 import { agyLog, isProxyLaneActive, resolveAgyDbPath } from "./paths.js";
-import { AntigravityStore } from "./store.js";
+import { AntigravityStore, ensureAntigravitySqliteEngine } from "./store.js";
 import type {
     HookEventName,
     HookOutput,
@@ -155,16 +155,19 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-    let out: HookOutput = {};
-    try {
-        const event = parseEventArg(process.argv.slice(2));
-        if (event && !isProxyLaneActive(process.env)) {
-            const payload = readStdinJson();
-            out = dispatchHookEvent(event, payload, process.env);
+    void (async () => {
+        let out: HookOutput = {};
+        try {
+            const event = parseEventArg(process.argv.slice(2));
+            if (event && !isProxyLaneActive(process.env)) {
+                const payload = readStdinJson();
+                await ensureAntigravitySqliteEngine(process.env);
+                out = dispatchHookEvent(event, payload, process.env);
+            }
+        } catch (err) {
+            agyLog("error", `Hook top-level failure (fail-open): ${err instanceof Error ? err.message : String(err)}`);
+            out = {};
         }
-    } catch (err) {
-        agyLog("error", `Hook top-level failure (fail-open): ${err instanceof Error ? err.message : String(err)}`);
-        out = {};
-    }
-    process.stdout.write(JSON.stringify(out) + "\n");
+        process.stdout.write(JSON.stringify(out) + "\n");
+    })();
 }

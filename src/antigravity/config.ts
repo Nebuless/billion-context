@@ -114,10 +114,12 @@ export function resolveHandoffThresholds(
     const prepare = Math.min(cfg.prepareTokens, Math.floor(win * 0.4));
     const trigger = Math.min(cfg.triggerTokens, Math.floor(win * 0.6));
     const emergency = Math.min(cfg.emergencyTokens, Math.floor(win * 0.8));
+    const normalizedTrigger = Math.max(trigger, prepare);
+    const normalizedEmergency = Math.max(emergency, normalizedTrigger);
     return {
         prepare,
-        trigger: Math.max(trigger, prepare),
-        emergency: Math.max(emergency, trigger),
+        trigger: normalizedTrigger,
+        emergency: normalizedEmergency,
     };
 }
 

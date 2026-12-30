@@ -8,6 +8,7 @@
 //   - seed marker `bili-handoff:<handoffId>` recognized by child SessionStart hook.
 
 import { defaultCountTokens } from "acp-kernel";
+import { safePrefix } from "../../text-safe.js";
 import type { LoadedSession } from "../engine.js";
 import type { AntigravityStore } from "../store.js";
 
@@ -37,6 +38,27 @@ function stripObjectiveBoilerplate(raw: string): string {
         .replace(/\x3c\/?(?:USER_REQUEST|user_request)\x3e/g, "");
     cleaned = cleaned.replace(/\n{3,}/g, "\n\n").trim();
     return cleaned;
+}
+
+/** Fit text within a strict token ceiling, returning null if even the truncation
+ *  suffix does not fit. Uses surrogate-safe prefix cuts (safePrefix). */
+function fitTextToTokenBudget(text: string, maxTokens: number, suffix: string): string | null {
+    if (maxTokens <= 0) return null;
+    if (defaultCountTokens(text) <= maxTokens) return text;
+    if (defaultCountTokens(suffix) > maxTokens) return null;
+
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const candidate = safePrefix(text, mid) + suffix;
+        if (defaultCountTokens(candidate) <= maxTokens) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return safePrefix(text, lo) + suffix;
 }
 
 export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
@@ -86,12 +108,17 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
             ? `\n## Open Objectives (from parent gen ${conv.generation})\n${recentObjectives.join("\n")}`
             : "";
 
-    // Budget remaining tokens for block summaries + tail digest.
+    const footer = `\n---\nContinue the task seamlessly from the state above. Do not ask the user to re-explain completed work; use \`search_context({ scope: "lineage" })\` or \`decompress\` if you need exact prior details.`;
+
+    // Budget remaining tokens for block summaries + tail digest, strictly respecting budgetTokens.
     const fixedText = `${header}${workspaceSection}${objectivesSection}`;
-    const fixedTokens = defaultCountTokens(fixedText);
-    const remainingBudget = Math.max(1000, budgetTokens - fixedTokens);
-    const summaryBudget = Math.floor(remainingBudget * 0.65);
-    const tailBudget = remainingBudget - summaryBudget;
+    const fixedTokens = defaultCountTokens(`${fixedText}${footer}\n`);
+    const remainingBudget = Math.max(0, budgetTokens - fixedTokens);
+    const sectionHeaderReserve = 24;
+    const rawSummaryBudget = Math.floor(remainingBudget * 0.65);
+    const rawTailBudget = remainingBudget - rawSummaryBudget;
+    const summaryBudget = Math.max(0, rawSummaryBudget - sectionHeaderReserve);
+    const tailBudget = Math.max(0, rawTailBudget - sectionHeaderReserve);
 
     // Active kernel block summaries (newest first, then re-ordered chronologically).
     const activeBlocks = session.state.blocks
@@ -103,9 +130,23 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
     for (const b of activeBlocks) {
         const entry = `### g${conv.generation}:${b.blockId} (T${b.tier}${b.topic ? ` · ${b.topic}` : ""})\n${b.summary.trim()}`;
         const t = defaultCountTokens(entry);
-        if (usedSummaryTokens + t > summaryBudget && pickedBlocks.length > 0) break;
-        pickedBlocks.push(entry);
-        usedSummaryTokens += t;
+        if (usedSummaryTokens + t <= summaryBudget) {
+            pickedBlocks.push(entry);
+            usedSummaryTokens += t;
+            continue;
+        }
+        if (pickedBlocks.length === 0) {
+            const fitted = fitTextToTokenBudget(
+                entry,
+                summaryBudget,
+                `\n... [truncated; use decompress({ ref: "g${conv.generation}:${b.blockId}" })]`,
+            );
+            if (fitted) {
+                pickedBlocks.push(fitted);
+                usedSummaryTokens += defaultCountTokens(fitted);
+            }
+        }
+        break;
     }
     pickedBlocks.reverse();
     const summariesSection =
@@ -130,17 +171,29 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
         const clipped = body.length > 800 ? `${body.slice(0, 600)}\n... [truncated; use decompress({ ref: "g${conv.generation}:${ref}" })]` : body;
         const entry = `- [g${conv.generation}:${ref} ${m.role}/${m.contentType}${m.toolName ? `:${m.toolName}` : ""}] ${clipped}`;
         const t = defaultCountTokens(entry);
-        if (usedTailTokens + t > tailBudget && tailEntries.length > 0) break;
-        tailEntries.push(entry);
-        usedTailTokens += t;
+        if (usedTailTokens + t <= tailBudget) {
+            tailEntries.push(entry);
+            usedTailTokens += t;
+            continue;
+        }
+        if (tailEntries.length === 0) {
+            const fitted = fitTextToTokenBudget(
+                entry,
+                tailBudget,
+                `\n... [truncated; use decompress({ ref: "g${conv.generation}:${ref}" })]`,
+            );
+            if (fitted) {
+                tailEntries.push(fitted);
+                usedTailTokens += defaultCountTokens(fitted);
+            }
+        }
+        break;
     }
     tailEntries.reverse();
     const tailSection =
         tailEntries.length > 0
             ? `\n## Recent Uncompressed Tail (${tailEntries.length} messages)\n${tailEntries.join("\n")}`
             : "";
-
-    const footer = `\n---\nContinue the task seamlessly from the state above. Do not ask the user to re-explain completed work; use \`search_context({ scope: "lineage" })\` or \`decompress\` if you need exact prior details.`;
 
     const seedText = `${fixedText}${summariesSection}${tailSection}${footer}\n`;
     const seedTokens = defaultCountTokens(seedText);

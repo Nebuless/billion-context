@@ -6,7 +6,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { openSqliteDatabase, type SqliteDatabase } from "../storage/driver.js";
+import {
+    openSqliteDatabase,
+    probeBuiltinSqlite,
+    probeBunSqlite,
+    probeHostBetterSqlite3,
+    type SqliteDatabase,
+} from "../storage/driver.js";
 import type {
     ConversationRecord,
     HandoffJournalRecord,
@@ -165,6 +171,30 @@ function rowToJournal(r: Record<string, unknown>): HandoffJournalRecord {
         createdAt: Number(r.created_at),
         updatedAt: Number(r.updated_at),
     };
+}
+
+let sqliteBootstrapPromise: Promise<void> | null = null;
+
+/** Ensure a SQLite engine is registered for standalone plugin processes
+ *  (hooks, MCP server, handoff CLI, detached archiver) before opening
+ *  AntigravityStore. On Bun, Node 22.13+ (builtin node:sqlite), or hosts with
+ *  better-sqlite3 this returns immediately with zero I/O; on Node 20/21 or
+ *  early Node 22 it loads the repo's verified self-bootstrap (`ensureSqliteEngine`). */
+export async function ensureAntigravitySqliteEngine(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+    if (probeBunSqlite() || probeBuiltinSqlite() || probeHostBetterSqlite3()) {
+        return;
+    }
+    if (!sqliteBootstrapPromise) {
+        sqliteBootstrapPromise = (async () => {
+            const { ensureSqliteEngine } = await import("../storage/engine-bootstrap.js");
+            // AntigravityStore is SQLite-only (D5), so pass BILI_STORAGE_UNIFIED=full
+            // to avoid skipping cache registration if the proxy lane uses legacy mode.
+            await ensureSqliteEngine({ env: { ...env, BILI_STORAGE_UNIFIED: "full" } });
+        })().catch(() => {
+            sqliteBootstrapPromise = null;
+        });
+    }
+    await sqliteBootstrapPromise;
 }
 
 export class AntigravityStore {

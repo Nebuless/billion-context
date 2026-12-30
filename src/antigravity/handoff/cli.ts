@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { loadAntigravityConfig } from "../config.js";
 import { syncConversationSession } from "../engine.js";
 import { agyLog, isProxyLaneActive, resolveAgyDataDir, resolveAgyDbPath, resolveBiliPackageRoot } from "../paths.js";
-import { AntigravityStore } from "../store.js";
+import { AntigravityStore, ensureAntigravitySqliteEngine } from "../store.js";
 import { runArchiver } from "./archiver.js";
 import {
     ConversationServiceClient,
@@ -146,6 +146,7 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
 
     const dbPath = resolveAgyDbPath(env);
     const dataDir = resolveAgyDataDir(env);
+    await ensureAntigravitySqliteEngine(env);
     const store = AntigravityStore.open(dbPath);
 
     try {

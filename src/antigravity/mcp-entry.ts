@@ -22,7 +22,7 @@ import {
     resolveAgyDbPath,
     resolveBiliPackageVersion,
 } from "./paths.js";
-import { AntigravityStore } from "./store.js";
+import { AntigravityStore, ensureAntigravitySqliteEngine } from "./store.js";
 import {
     AGY_META_ARTIFACTS_DIR,
     AGY_META_CONVERSATION_ID,
@@ -365,22 +365,26 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
+    const sqliteReady = ensureAntigravitySqliteEngine(process.env);
+    let queue: Promise<void> = sqliteReady;
     const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     rl.on("line", (line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        let req: JsonRpcRequest;
-        try {
-            req = JSON.parse(trimmed) as JsonRpcRequest;
-        } catch {
-            process.stdout.write(
-                JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }) + "\n",
-            );
-            return;
-        }
-        const resp = handleMcpRequest(req, process.env);
-        if (resp) {
-            process.stdout.write(JSON.stringify(resp) + "\n");
-        }
+        queue = queue.then(() => {
+            const trimmed = line.trim();
+            if (!trimmed) return;
+            let req: JsonRpcRequest;
+            try {
+                req = JSON.parse(trimmed) as JsonRpcRequest;
+            } catch {
+                process.stdout.write(
+                    JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }) + "\n",
+                );
+                return;
+            }
+            const resp = handleMcpRequest(req, process.env);
+            if (resp) {
+                process.stdout.write(JSON.stringify(resp) + "\n");
+            }
+        });
     });
 }

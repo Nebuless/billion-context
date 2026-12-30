@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { loadAntigravityConfig } from "../src/antigravity/config.js";
+import { loadAntigravityConfig, resolveHandoffThresholds } from "../src/antigravity/config.js";
 import {
     buildKernelConfig,
     executeCompressTool,
@@ -25,7 +25,7 @@ import {
 import { formatHandoffShellCommand, handlePreInvocation, resolveHandoffCommandPath } from "../src/antigravity/nudge.js";
 import { isProtectedOrOwnTool } from "../src/antigravity/offload.js";
 import { generateAntigravityPluginBundle } from "../src/antigravity/plugin-bundle.js";
-import { AntigravityStore } from "../src/antigravity/store.js";
+import { AntigravityStore, ensureAntigravitySqliteEngine } from "../src/antigravity/store.js";
 import { readTranscriptIncremental } from "../src/antigravity/transcript.js";
 
 function tmpDir(prefix: string): string {
@@ -1018,6 +1018,87 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             assert.ok(winCmd.startsWith('node "') && winCmd.includes("bili-agy-handoff.mjs") && winCmd.endsWith("--reason threshold"));
             const posixCmd = formatHandoffShellCommand("threshold", env, "linux");
             assert.ok(posixCmd.startsWith('"') && posixCmd.includes("bili-agy-handoff") && !posixCmd.includes(".mjs"));
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P1: ensureAntigravitySqliteEngine bootstraps cleanly before standalone store open", async () => {
+        await ensureAntigravitySqliteEngine(process.env);
+        const dir = tmpDir("bili-agy-codex-p1-sqlite-");
+        try {
+            const store = AntigravityStore.open(path.join(dir, "antigravity.db"));
+            try {
+                const conv = store.ensureConversation({ conversationId: "sqlite-boot-conv" });
+                assert.equal(conv.conversationId, "sqlite-boot-conv");
+            } finally {
+                store.close();
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: resolveHandoffThresholds keeps emergency >= normalized trigger when prepare > trigger and emergency", () => {
+        const thresholds = resolveHandoffThresholds(1_000_000, {
+            mode: "auto",
+            prepareTokens: 300_000,
+            triggerTokens: 100_000,
+            emergencyTokens: 150_000,
+            ackTimeoutMs: 60_000,
+            seedBudgetTokens: 16_000,
+        });
+        assert.equal(thresholds.prepare, 300_000);
+        assert.equal(thresholds.trigger, 300_000);
+        assert.equal(thresholds.emergency, 300_000);
+        assert.ok(thresholds.prepare <= thresholds.trigger);
+        assert.ok(thresholds.trigger <= thresholds.emergency);
+    });
+
+    it("Codex P2: renderHandoffSeed enforces seedBudgetTokens even when the newest active block alone exceeds summaryBudget", () => {
+        const dir = tmpDir("bili-agy-codex-p2-seed-");
+        try {
+            const store = AntigravityStore.open(path.join(dir, "antigravity.db"));
+            try {
+                const cfg = loadAntigravityConfig({});
+                const session = syncConversationSession(store, "oversized-block-conv", cfg, {
+                    rootConversationId: "oversized-block-conv",
+                });
+                // Inject one active block whose summary is ~15K tokens (~60K chars) — far above budgetTokens=1200.
+                const giantSummary = "A".repeat(60_000);
+                session.state.blocks.push({
+                    blockId: "b1",
+                    runId: "run-1",
+                    tier: 1,
+                    topic: "giant",
+                    summary: giantSummary,
+                    directMessageIds: [],
+                    effectiveMessageIds: [],
+                    directBlockIds: [],
+                    compressedTokens: 30_000,
+                    createdAt: Date.now(),
+                    survivedCount: 0,
+                    generation: "young",
+                    active: true,
+                    retired: false,
+                });
+
+                const budget = 1_200;
+                const rendered = renderHandoffSeed({
+                    store,
+                    session,
+                    handoffId: "hid-oversized-budget",
+                    budgetTokens: budget,
+                });
+                assert.ok(
+                    rendered.seedTokens <= budget,
+                    `Expected seedTokens (${rendered.seedTokens}) <= budgetTokens (${budget})`,
+                );
+                assert.ok(rendered.seedText.includes("bili-handoff:hid-oversized-budget"));
+                assert.ok(rendered.seedText.includes("truncated; use decompress"));
+            } finally {
+                store.close();
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

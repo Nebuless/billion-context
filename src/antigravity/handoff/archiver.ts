@@ -5,7 +5,7 @@
 // annotations.archived === true. Never archives if ACK times out.
 
 import { agyLog } from "../paths.js";
-import { AntigravityStore } from "../store.js";
+import { AntigravityStore, ensureAntigravitySqliteEngine } from "../store.js";
 import {
     ConversationServiceClient,
     extractConversationTags,
@@ -34,6 +34,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export async function runArchiver(opts: ArchiverOptions): Promise<ArchiverResult> {
+    await ensureAntigravitySqliteEngine(opts.env);
     const pollMs = opts.pollIntervalMs ?? 250;
     const deadline = Date.now() + Math.max(100, opts.ackTimeoutMs);
     const store = AntigravityStore.open(opts.dbPath);
