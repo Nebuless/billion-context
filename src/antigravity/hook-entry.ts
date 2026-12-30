@@ -9,7 +9,7 @@
 //   immediately emits `{}` and exits 0 (AC-12).
 
 import fs from "node:fs";
-import { loadAntigravityConfig } from "./config.js";
+import { estimateModelContextWindow, loadAntigravityConfig } from "./config.js";
 import { syncConversationSession } from "./engine.js";
 import { handlePreInvocation } from "./nudge.js";
 import { handlePostToolUse } from "./offload.js";
@@ -41,6 +41,7 @@ export function handleSessionStart(
 
     const seedText = input.lastUserInput ?? input.prompt ?? "";
     const handoffId = extractHandoffMarker(seedText);
+    const model = input.modelName ?? input.model;
 
     if (handoffId) {
         const journal = store.getHandoffById(handoffId);
@@ -54,16 +55,19 @@ export function handleSessionStart(
                 parentConversationId: journal.parentConversationId,
                 transcriptPath: input.transcriptPath,
                 artifactDir: input.artifactDirectoryPath,
-                model: input.model,
+                model,
+                ...(model ? { contextWindow: estimateModelContextWindow(model) } : {}),
             });
             store.recordChildAck(handoffId, conversationId);
             agyLog("info", `SessionStart bound child=${conversationId} to lineage=${journal.lineageId} gen=${nextGen} hid=${handoffId}`);
             return {
                 injectSteps: [
                     {
-                        systemMessage:
-                            `[bili] Continuation conversation bound to lineage ${journal.lineageId} (generation ${nextGen}, parent ${journal.parentConversationId}). ` +
-                            `Full prior history is searchable via \`search_context({ query: "...", scope: "lineage" })\` and restorable via \`decompress({ ref: "g${journal.generation}:b1" })\` or offload refs \`o...\`.`,
+                        systemMessage: {
+                            systemMessage:
+                                `[bili] Continuation conversation bound to lineage ${journal.lineageId} (generation ${nextGen}, parent ${journal.parentConversationId}). ` +
+                                `Full prior history is searchable via \`search_context({ query: "...", scope: "lineage" })\` and restorable via \`decompress({ ref: "g${journal.generation}:b1" })\` or offload refs \`o...\`.`,
+                        },
                     },
                 ],
             };
@@ -75,7 +79,8 @@ export function handleSessionStart(
         rootConversationId: input.rootConversationId || conversationId,
         transcriptPath: input.transcriptPath,
         artifactDir: input.artifactDirectoryPath,
-        model: input.model,
+        model,
+        ...(model ? { contextWindow: estimateModelContextWindow(model) } : {}),
     });
     return {};
 }
@@ -106,7 +111,7 @@ export function dispatchHookEvent(
                         rootConversationId: stop.rootConversationId || stop.conversationId.trim(),
                         transcriptPath: stop.transcriptPath,
                         artifactDir: stop.artifactDirectoryPath,
-                        model: stop.model,
+                        model: stop.modelName ?? stop.model,
                     });
                 }
                 return {};

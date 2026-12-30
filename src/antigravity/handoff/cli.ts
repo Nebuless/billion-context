@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAntigravityConfig } from "../config.js";
 import { syncConversationSession } from "../engine.js";
-import { agyLog, isProxyLaneActive, resolveAgyDataDir, resolveAgyDbPath } from "../paths.js";
+import { agyLog, isProxyLaneActive, resolveAgyDataDir, resolveAgyDbPath, resolveBiliPackageRoot } from "../paths.js";
 import { AntigravityStore } from "../store.js";
 import { runArchiver } from "./archiver.js";
 import {
@@ -75,7 +75,8 @@ function defaultSpawnArchiver(args: {
     parentConversationId: string;
     ackTimeoutMs: number;
 }): void {
-    const entryPath = fileURLToPath(import.meta.url);
+    const distEntry = path.join(resolveBiliPackageRoot(), "dist", "antigravity-handoff.js");
+    const entryPath = fs.existsSync(distEntry) ? distEntry : fileURLToPath(import.meta.url);
     const child = spawn(
         process.execPath,
         [

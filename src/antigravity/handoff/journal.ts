@@ -1,6 +1,9 @@
 // Handoff journal state machine, CAS + 5-min lease, idempotent tag recovery,
 // and surface persistence policy detection (D8).
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { AntigravityStore } from "../store.js";
 import type { HandoffJournalRecord, HandoffMode } from "../types.js";
 import {
@@ -44,6 +47,53 @@ type EffectiveSurfacePolicy =
     | { policy: "manual"; reason: string }
     | { policy: "off"; reason: string };
 
+function extractPortFromAddress(raw?: string): number | null {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    try {
+        const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+        const url = new URL(normalized);
+        if (url.port) {
+            const port = Number(url.port);
+            return Number.isInteger(port) && port > 0 ? port : null;
+        }
+    } catch {}
+    return null;
+}
+
+function isPidAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        return code === "EPERM";
+    }
+}
+
+/** Detect a persistent `agy server` daemon by matching ANTIGRAVITY_LS_ADDRESS's
+ *  port against ~/.gemini/antigravity-cli/daemon/cli-server.json (overridable
+ *  via BILI_AGY_DAEMON_INFO_PATH for tests) and verifying its PID is alive. */
+function isPersistentAgyServerDaemon(env: NodeJS.ProcessEnv): boolean {
+    const lsPort = extractPortFromAddress(env.ANTIGRAVITY_LS_ADDRESS);
+    if (lsPort === null) return false;
+
+    const daemonPath =
+        env.BILI_AGY_DAEMON_INFO_PATH?.trim() ||
+        path.join(env.HOME?.trim() || os.homedir(), ".gemini", "antigravity-cli", "daemon", "cli-server.json");
+
+    try {
+        const raw = fs.readFileSync(daemonPath, "utf8");
+        const parsed = JSON.parse(raw) as { pid?: unknown; port?: unknown };
+        if (typeof parsed.port !== "number" || parsed.port !== lsPort) return false;
+        if (typeof parsed.pid !== "number") return false;
+        return isPidAlive(parsed.pid);
+    } catch {
+        return false;
+    }
+}
+
 /** D8 surface persistence policy:
  *  - mode === "off" -> off
  *  - mode === "manual" -> manual
@@ -78,10 +128,9 @@ export function resolveSurfaceHandoffPolicy(params: {
         return { policy: "manual", reason: "headless print mode (embedded LS exits with process)" };
     }
 
-    // Antigravity CLI embedded LS in `-p --no-server` sets ANTIGRAVITY_LS_VERSION=cli-*
-    // with ANTIGRAVITY_PROJECT_ID=default-cli-project and no Desktop/server marker.
+    // Antigravity CLI sets ANTIGRAVITY_LS_VERSION=cli-* for both embedded LS
+    // and persistent `agy server` daemons; distinguish them via cli-server.json.
     const lsVersion = (env.ANTIGRAVITY_LS_VERSION ?? "").toLowerCase();
-    const isCliEmbedded = lsVersion.startsWith("cli-") && env.ANTIGRAVITY_SHARED_SERVER !== "1";
     const isDesktop =
         Boolean(env.ANTIGRAVITY_APP_VERSION) ||
         lsVersion.includes("desktop") ||
@@ -91,7 +140,10 @@ export function resolveSurfaceHandoffPolicy(params: {
     if (isDesktop || env.ANTIGRAVITY_SHARED_SERVER === "1") {
         return { policy: "auto", reason: isDesktop ? "Antigravity Desktop App (persistent LS)" : "shared agy server (persistent LS)" };
     }
-    if (isCliEmbedded) {
+    if (lsVersion.startsWith("cli-")) {
+        if (isPersistentAgyServerDaemon(env)) {
+            return { policy: "auto", reason: "shared agy server (persistent LS)" };
+        }
         return {
             policy: "manual",
             reason: "CLI embedded LS detected (set handoff.mode=auto-headless or attach to shared agy server for auto-handoff)",

@@ -340,6 +340,53 @@ describe("antigravity handoff (fake LS integration)", () => {
                 "auto",
             );
 
+            // 4b. Persistent `agy server` daemon detection via cli-server.json
+            const daemonInfoPath = path.join(dir, "cli-server.json");
+            fs.writeFileSync(
+                daemonInfoPath,
+                JSON.stringify({ pid: process.pid, port: 43210, mode: "local" }),
+                "utf8",
+            );
+            const liveDaemonPolicy = resolveSurfaceHandoffPolicy({
+                mode: "auto",
+                conversationServiceAvailable: true,
+                env: {
+                    ANTIGRAVITY_LS_VERSION: "cli-1.6.6",
+                    ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:43210",
+                    BILI_AGY_DAEMON_INFO_PATH: daemonInfoPath,
+                },
+            });
+            assert.equal(liveDaemonPolicy.policy, "auto");
+            assert.ok(liveDaemonPolicy.reason.includes("shared agy server"));
+
+            const wrongPortPolicy = resolveSurfaceHandoffPolicy({
+                mode: "auto",
+                conversationServiceAvailable: true,
+                env: {
+                    ANTIGRAVITY_LS_VERSION: "cli-1.6.6",
+                    ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:49999",
+                    BILI_AGY_DAEMON_INFO_PATH: daemonInfoPath,
+                },
+            });
+            assert.equal(wrongPortPolicy.policy, "manual");
+
+            const deadDaemonPath = path.join(dir, "cli-server-dead.json");
+            fs.writeFileSync(
+                deadDaemonPath,
+                JSON.stringify({ pid: 99999999, port: 43210, mode: "local" }),
+                "utf8",
+            );
+            const deadPidPolicy = resolveSurfaceHandoffPolicy({
+                mode: "auto",
+                conversationServiceAvailable: true,
+                env: {
+                    ANTIGRAVITY_LS_VERSION: "cli-1.6.6",
+                    ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:43210",
+                    BILI_AGY_DAEMON_INFO_PATH: deadDaemonPath,
+                },
+            });
+            assert.equal(deadPidPolicy.policy, "manual");
+
             // 5. Archiver timeout -> FAILED_SAFE, NEVER archives parent
             const fakeTimeout = await startFakeLs({ parentConv: { id: "parent-to-1" } });
             try {

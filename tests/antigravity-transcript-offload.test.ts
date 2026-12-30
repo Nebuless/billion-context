@@ -17,7 +17,7 @@ import {
     renderOffloadStub,
     resolveStepOutputFile,
 } from "../src/antigravity/offload.js";
-import { isProxyLaneActive } from "../src/antigravity/paths.js";
+import { isProxyLaneActive, resolveAgyDbPath } from "../src/antigravity/paths.js";
 
 function mkTmpDir(prefix: string): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -248,5 +248,23 @@ describe("antigravity PostToolUse offloading", () => {
         assert.equal(isProxyLaneActive({ BILLION_CONTEXT_PROXY: "http://127.0.0.1:41234" }), true);
         assert.equal(isProxyLaneActive({ BILI_LAUNCHER_ACTIVE: "1" }), true);
         assert.equal(isProxyLaneActive({ CLOUD_CODE_URL: "http://127.0.0.1:41234/bili/https://daily-cloudcode-pa.googleapis.com" }), true);
+    });
+
+    it("resolves identical shared SQLite DB path across hooks (with PLUGIN_DATA) and MCP/handoff (without PLUGIN_DATA)", () => {
+        const fakeHome = "/tmp/bili-test-home";
+        const hookEnv = { HOME: fakeHome, PLUGIN_DATA: "/tmp/hook-only-plugin-data" };
+        const mcpEnv = { HOME: fakeHome };
+        const expectedDefault = path.join(fakeHome, ".config", "billion-context", "antigravity", "antigravity.db");
+        assert.equal(resolveAgyDbPath(hookEnv), expectedDefault);
+        assert.equal(resolveAgyDbPath(mcpEnv), expectedDefault);
+        assert.equal(resolveAgyDbPath(hookEnv), resolveAgyDbPath(mcpEnv));
+
+        const xdgHook = { HOME: fakeHome, XDG_CONFIG_HOME: "/tmp/xdg-cfg", PLUGIN_DATA: "/tmp/hook-only-plugin-data" };
+        const xdgMcp = { HOME: fakeHome, XDG_CONFIG_HOME: "/tmp/xdg-cfg" };
+        assert.equal(resolveAgyDbPath(xdgHook), "/tmp/xdg-cfg/billion-context/antigravity/antigravity.db");
+        assert.equal(resolveAgyDbPath(xdgHook), resolveAgyDbPath(xdgMcp));
+
+        const explicitEnv = { HOME: fakeHome, BILI_AGY_DATA_DIR: "/tmp/explicit-dir", PLUGIN_DATA: "/tmp/hook-only-plugin-data" };
+        assert.equal(resolveAgyDbPath(explicitEnv), "/tmp/explicit-dir/antigravity.db");
     });
 });

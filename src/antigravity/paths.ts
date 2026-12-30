@@ -31,17 +31,19 @@ export function resolveBiliPackageVersion(pkgRoot: string = resolveBiliPackageRo
 }
 
 /** Durable plugin data directory (D5):
+ *  Uses ONE canonical shared path across hooks, MCP server, and `bili-agy-handoff`
+ *  (Antigravity only sets PLUGIN_DATA on hook processes, not MCP/agent shell, so
+ *  ignoring PLUGIN_DATA prevents split-brain SQLite DBs when globally installed):
  *  1. BILI_AGY_DATA_DIR (explicit override / test isolation)
- *  2. PLUGIN_DATA (set by Antigravity for installed plugins)
+ *  2. $XDG_CONFIG_HOME/billion-context/antigravity/
  *  3. ~/.config/billion-context/antigravity/ */
 export function resolveAgyDataDir(env: NodeJS.ProcessEnv = process.env): string {
     const explicit = env.BILI_AGY_DATA_DIR?.trim();
     if (explicit) return explicit;
-    const pluginData = env.PLUGIN_DATA?.trim();
-    if (pluginData) return pluginData;
     const xdg = env.XDG_CONFIG_HOME?.trim();
-    const base = xdg && xdg.length > 0 ? xdg : path.join(os.homedir(), ".config");
-    return path.join(base, "billion-context", "antigravity");
+    if (xdg) return path.join(xdg, "billion-context", "antigravity");
+    const home = env.HOME?.trim() || os.homedir();
+    return path.join(home, ".config", "billion-context", "antigravity");
 }
 
 export function resolveAgyDbPath(env: NodeJS.ProcessEnv = process.env): string {

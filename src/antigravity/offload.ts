@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { defaultCountTokens } from "acp-kernel";
+import { estimateModelContextWindow } from "./config.js";
 import { agyLog } from "./paths.js";
 import type { AntigravityStore } from "./store.js";
 import type { AntigravityPluginConfig, HookOutput, HookToolCall, PostToolUseStdin } from "./types.js";
@@ -188,11 +189,14 @@ export function handlePostToolUse(
             return {};
         }
 
+        const model = input.modelName ?? input.model;
         store.ensureConversation({
             conversationId,
             rootConversationId: input.rootConversationId || conversationId,
             transcriptPath: input.transcriptPath,
             artifactDir: input.artifactDirectoryPath,
+            model,
+            ...(model ? { contextWindow: estimateModelContextWindow(model) } : {}),
         });
 
         const toolName = input.toolCall?.name?.trim() || "tool";

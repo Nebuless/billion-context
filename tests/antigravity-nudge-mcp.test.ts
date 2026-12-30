@@ -13,6 +13,7 @@ import {
     executeStatusTool,
     syncConversationSession,
 } from "../src/antigravity/engine.js";
+import { handleSessionStart } from "../src/antigravity/hook-entry.js";
 import { handlePreInvocation } from "../src/antigravity/nudge.js";
 import { handlePostToolUse } from "../src/antigravity/offload.js";
 
@@ -48,7 +49,7 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
             const artifactDir = path.join(dir, "brain", "conv-n1");
             const transcriptPath = path.join(artifactDir, ".system_generated", "logs", "transcript_full.jsonl");
 
-            // Create enough conversation growth (>50K tokens via provider usage)
+            // Invocation 0 (protojson omits invocationNum=0): establishes baseline below 50K
             writeTranscriptSteps(transcriptPath, [
                 { type: "USER_INPUT", status: "DONE", stepIdx: 0, userInput: { items: [{ text: "Start work on feature X" }] } },
                 {
@@ -56,8 +57,8 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                     status: "DONE",
                     stepIdx: 1,
                     plannerResponse: {
-                        response: "Investigating files...",
-                        usage: { inputTokens: 60_000, outputTokens: 500 },
+                        response: "Starting investigation.",
+                        usage: { inputTokens: 500, outputTokens: 100 },
                         model: "gemini-2.5-pro",
                     },
                 },
@@ -69,7 +70,6 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                 transcriptPath,
             });
 
-            // Invocation 0 (protojson omits invocationNum=0)
             const out0 = handlePreInvocation(
                 store,
                 {
@@ -80,9 +80,39 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                 cfg,
                 {},
             );
-            assert.ok(out0.injectSteps?.[0]?.systemMessage, "expected 50K nudge message");
+            assert.deepEqual(out0, {}, "invocation 0 below 50K must not inject nudge");
 
-            // Immediate repeat at same token count -> debounced
+            // Add >50K foldable earlier turns + protected recent tail so acp-kernel sets nudge.shouldInject = true.
+            const bigWork = "detailed_analysis_finding ".repeat(3200);
+            fs.appendFileSync(
+                transcriptPath,
+                [
+                    { type: "USER_INPUT", status: "DONE", stepIdx: 2, userInput: { items: [{ text: "Check module A" }] } },
+                    { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 3, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                    { type: "USER_INPUT", status: "DONE", stepIdx: 4, userInput: { items: [{ text: "Check module B" }] } },
+                    { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 5, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                    { type: "USER_INPUT", status: "DONE", stepIdx: 6, userInput: { items: [{ text: "Check module C" }] } },
+                    { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 7, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                    { type: "USER_INPUT", status: "DONE", stepIdx: 8, userInput: { items: [{ text: "Check module D" }] } },
+                    { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 9, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                    { type: "USER_INPUT", status: "DONE", stepIdx: 10, userInput: { items: [{ text: "Now run tests." }] } },
+                    { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 11, plannerResponse: { response: "Running tests.", model: "gemini-2.5-pro" } },
+                    { type: "USER_INPUT", status: "DONE", stepIdx: 12, userInput: { items: [{ text: "Summarize results." }] } },
+                    {
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 13,
+                        plannerResponse: {
+                            response: "All checks completed.",
+                            usage: { inputTokens: 85_000, outputTokens: 500 },
+                            model: "gemini-2.5-pro",
+                        },
+                    },
+                ].map((s) => JSON.stringify(s)).join("\n") + "\n",
+                "utf8",
+            );
+
+            // Invocation 1: crossed 50K growth -> emits nested protojson nudge
             const out1 = handlePreInvocation(
                 store,
                 {
@@ -94,7 +124,22 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                 cfg,
                 {},
             );
-            assert.equal(out1.injectSteps, undefined);
+            assert.equal(typeof out1.injectSteps?.[0]?.systemMessage?.systemMessage, "string", "expected nested protojson 50K nudge message");
+            assert.equal("metadata" in out1, false, "must not emit unknown top-level metadata key");
+
+            // Immediate repeat at same token count -> debounced
+            const out2 = handlePreInvocation(
+                store,
+                {
+                    conversationId: "conv-n1",
+                    rootConversationId: "conv-n1",
+                    artifactDirectoryPath: artifactDir,
+                    invocationNum: 2,
+                },
+                cfg,
+                {},
+            );
+            assert.equal(out2.injectSteps, undefined);
 
             // Grow past trigger threshold (240K on 1M window)
             fs.appendFileSync(
@@ -102,7 +147,7 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                 JSON.stringify({
                     type: "PLANNER_RESPONSE",
                     status: "DONE",
-                    stepIdx: 2,
+                    stepIdx: 14,
                     plannerResponse: {
                         response: "More work...",
                         usage: { inputTokens: 250_000, outputTokens: 500 },
@@ -117,15 +162,21 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                     conversationId: "conv-n1",
                     rootConversationId: "conv-n1",
                     artifactDirectoryPath: artifactDir,
-                    invocationNum: 2,
+                    invocationNum: 3,
                 },
                 cfg,
                 {},
             );
             assert.ok(
-                (outTrigger.injectSteps?.[0]?.systemMessage ?? "").includes("bili-agy-handoff"),
+                (outTrigger.injectSteps?.[0]?.systemMessage?.systemMessage ?? "").includes("bili-agy-handoff"),
                 "expected handoff trigger advisory referencing bili-agy-handoff",
             );
+            assert.equal(
+                typeof outTrigger.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown,
+                "string",
+                "expected user_markdown nested inside injectSteps[0].systemMessage.metadata",
+            );
+            assert.equal("metadata" in outTrigger, false, "must not emit unknown top-level metadata key");
 
             // Once handoff journal reaches CHILD_VERIFIED, PreInvocation returns terminationBehavior: "terminate"
             const conv = store.getConversation("conv-n1")!;
@@ -146,12 +197,203 @@ describe("antigravity PreInvocation nudges & handoff thresholds", () => {
                     conversationId: "conv-n1",
                     rootConversationId: "conv-n1",
                     artifactDirectoryPath: artifactDir,
-                    invocationNum: 3,
+                    invocationNum: 4,
                 },
                 cfg,
                 {},
             );
             assert.equal(outTerm.terminationBehavior, "terminate");
+            assert.equal(typeof outTerm.injectSteps?.[0]?.systemMessage?.systemMessage, "string");
+            assert.equal(typeof outTerm.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown, "string");
+            assert.equal("metadata" in outTerm, false, "terminate output must not emit unknown top-level metadata key");
+
+            store.close();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("does not inject a nudge below 50K growth (AC-5) and injects nested protojson once 50K growth is crossed", () => {
+        const dir = mkTmpDir("bili-agy-nudge-ac5-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+            const artifactDir = path.join(dir, "brain", "conv-low");
+            const transcriptPath = path.join(artifactDir, ".system_generated", "logs", "transcript_full.jsonl");
+
+            writeTranscriptSteps(transcriptPath, [
+                { type: "USER_INPUT", status: "DONE", stepIdx: 0, userInput: { items: [{ text: "Quick question about config" }] } },
+                {
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 1,
+                    plannerResponse: {
+                        response: "Here is a brief answer.",
+                        usage: { inputTokens: 500, outputTokens: 100 },
+                        model: "gemini-helium-low",
+                    },
+                },
+            ]);
+            store.ensureConversation({
+                conversationId: "conv-low",
+                rootConversationId: "conv-low",
+                artifactDir,
+                transcriptPath,
+            });
+
+            // Invocation 0 at 500 tokens: must NOT inject any nudge, lastNudgeInvocation stays -1.
+            const outLow = handlePreInvocation(
+                store,
+                {
+                    conversationId: "conv-low",
+                    rootConversationId: "conv-low",
+                    artifactDirectoryPath: artifactDir,
+                    modelName: "gemini-helium-low",
+                },
+                cfg,
+                {},
+            );
+            assert.deepEqual(outLow, {});
+            assert.equal(store.getConversation("conv-low")?.lastNudgeInvocation, -1);
+
+            // Cross 50K growth with >50K foldable earlier turns + recent tail -> injects valid nested protojson nudge.
+            const bigLogWork = "log_analysis_payload ".repeat(3200);
+            fs.appendFileSync(
+                transcriptPath,
+                [
+                    JSON.stringify({
+                        type: "USER_INPUT",
+                        status: "DONE",
+                        stepIdx: 2,
+                        userInput: { items: [{ text: "Now analyze the large logs." }] },
+                    }),
+                    JSON.stringify({
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 3,
+                        plannerResponse: { response: bigLogWork, model: "gemini-helium-low" },
+                    }),
+                    JSON.stringify({
+                        type: "USER_INPUT",
+                        status: "DONE",
+                        stepIdx: 4,
+                        userInput: { items: [{ text: "Inspect worker metrics." }] },
+                    }),
+                    JSON.stringify({
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 5,
+                        plannerResponse: { response: bigLogWork, model: "gemini-helium-low" },
+                    }),
+                    JSON.stringify({
+                        type: "USER_INPUT",
+                        status: "DONE",
+                        stepIdx: 6,
+                        userInput: { items: [{ text: "Inspect queue depth." }] },
+                    }),
+                    JSON.stringify({
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 7,
+                        plannerResponse: { response: bigLogWork, model: "gemini-helium-low" },
+                    }),
+                    JSON.stringify({
+                        type: "USER_INPUT",
+                        status: "DONE",
+                        stepIdx: 8,
+                        userInput: { items: [{ text: "Inspect cache hit rate." }] },
+                    }),
+                    JSON.stringify({
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 9,
+                        plannerResponse: { response: bigLogWork, model: "gemini-helium-low" },
+                    }),
+                    JSON.stringify({
+                        type: "USER_INPUT",
+                        status: "DONE",
+                        stepIdx: 10,
+                        userInput: { items: [{ text: "Check recent deploys." }] },
+                    }),
+                    JSON.stringify({
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 11,
+                        plannerResponse: { response: "Deploys verified.", model: "gemini-helium-low" },
+                    }),
+                    JSON.stringify({
+                        type: "USER_INPUT",
+                        status: "DONE",
+                        stepIdx: 12,
+                        userInput: { items: [{ text: "Prepare rollout." }] },
+                    }),
+                    JSON.stringify({
+                        type: "PLANNER_RESPONSE",
+                        status: "DONE",
+                        stepIdx: 13,
+                        plannerResponse: {
+                            response: "Rollout ready.",
+                            usage: { inputTokens: 85_000, outputTokens: 400 },
+                            model: "gemini-helium-low",
+                        },
+                    }),
+                ].join("\n") + "\n",
+                "utf8",
+            );
+
+            const outHigh = handlePreInvocation(
+                store,
+                {
+                    conversationId: "conv-low",
+                    rootConversationId: "conv-low",
+                    artifactDirectoryPath: artifactDir,
+                    invocationNum: 1,
+                    modelName: "gemini-helium-low",
+                },
+                cfg,
+                {},
+            );
+            assert.equal(typeof outHigh.injectSteps?.[0]?.systemMessage?.systemMessage, "string");
+            assert.ok(outHigh.injectSteps![0]!.systemMessage!.systemMessage.includes("[bili]"));
+            assert.equal("metadata" in outHigh, false);
+            assert.equal(store.getConversation("conv-low")?.lastNudgeInvocation, 1);
+
+            store.close();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("populates conv.model and conv.contextWindow from hook stdin modelName", () => {
+        const dir = mkTmpDir("bili-agy-modelname-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+
+            handleSessionStart(store, {
+                conversationId: "conv-m-helium",
+                rootConversationId: "conv-m-helium",
+                modelName: "gemini-helium-low",
+            });
+            const c1 = store.getConversation("conv-m-helium");
+            assert.equal(c1?.model, "gemini-helium-low");
+            assert.equal(c1?.contextWindow, 1_000_000);
+
+            handlePreInvocation(
+                store,
+                {
+                    conversationId: "conv-m-claude",
+                    rootConversationId: "conv-m-claude",
+                    modelName: "claude-3-7-sonnet",
+                },
+                cfg,
+                {},
+            );
+            const c2 = store.getConversation("conv-m-claude");
+            assert.equal(c2?.model, "claude-3-7-sonnet");
+            assert.equal(c2?.contextWindow, 200_000);
 
             store.close();
         } finally {
@@ -311,7 +553,12 @@ describe("antigravity engine lineage recall & compress/decompress/search/status"
                 },
             );
             assert.equal(res.status, 0, res.stderr);
-            assert.doesNotThrow(() => JSON.parse(res.stdout.trim()), "stdout must be strict JSON");
+            const parsedStart = JSON.parse(res.stdout.trim()) as {
+                injectSteps?: Array<{ systemMessage?: { systemMessage?: unknown } }>;
+                metadata?: unknown;
+            };
+            assert.equal(typeof parsedStart.injectSteps?.[0]?.systemMessage?.systemMessage, "string", "SessionStart must emit nested protojson injectSteps");
+            assert.equal("metadata" in parsedStart, false, "SessionStart must not emit unknown top-level metadata key");
 
             const verifyStore = AntigravityStore.open(dbPath);
             const h = verifyStore.getHandoffById("hid-ack-99");

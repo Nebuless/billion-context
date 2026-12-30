@@ -100,6 +100,7 @@ export function syncConversationSession(
         transcriptPath?: string;
         artifactDir?: string;
         model?: string;
+        skipProcessTurn?: boolean;
     },
 ): LoadedSession {
     const conv = store.ensureConversation({
@@ -154,8 +155,10 @@ export function syncConversationSession(
     );
 
     // Ensure message refs are assigned even before a compress call.
+    // Callers that immediately invoke runKernelProcessTurn pass skipProcessTurn
+    // so processTurn runs once per invocation without advancing nudge baselines early.
     const kernelCfg = buildKernelConfig(contextWindow, cfg);
-    if (messages.length > 0 && Object.keys(state.messageRefs.byRaw).length < messages.length) {
+    if (!hints?.skipProcessTurn && messages.length > 0 && Object.keys(state.messageRefs.byRaw).length < messages.length) {
         const pt = core.processTurn({
             messages,
             state,

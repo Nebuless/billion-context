@@ -19,6 +19,7 @@ interface HookBaseStdin {
     workspacePaths?: string[];
     cwd?: string;
     model?: string;
+    modelName?: string;
 }
 
 export interface SessionStartStdin extends HookBaseStdin {
@@ -45,24 +46,26 @@ export interface StopStdin extends HookBaseStdin {
     stepIdx?: number;
 }
 
-interface HookInjectedStep {
-    systemMessage?: string;
-    userMessage?: string;
+interface HookStepMetadata {
+    user_markdown?: string;
 }
 
-interface HookMetadata {
-    user_markdown?: string;
+interface HookSystemMessageStep {
+    systemMessage: string;
+    metadata?: HookStepMetadata;
+}
+
+interface HookInjectStep {
+    systemMessage?: HookSystemMessageStep;
 }
 
 export interface HookOutput {
     /** PostToolUse: replaces the model-visible tool result. */
     overwriteResult?: string;
     /** PreInvocation / SessionStart: injects steps into the trajectory. */
-    injectSteps?: HookInjectedStep[];
+    injectSteps?: HookInjectStep[];
     /** PreInvocation: "terminate" halts the current run cleanly. */
     terminationBehavior?: "terminate";
-    /** Optional human-visible markdown banner/note. */
-    metadata?: HookMetadata;
 }
 
 export const AGY_META_CONVERSATION_ID = "antigravity.google/conversation_id";

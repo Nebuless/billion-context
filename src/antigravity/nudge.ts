@@ -58,20 +58,29 @@ export function handlePreInvocation(
                 existingHandoff.state === "COMPLETE")
         ) {
             const childId = existingHandoff.childConversationId ?? "unknown";
+            const notice = `**billion-context:** Thread handed off cleanly to continuation conversation \`${childId}\` (gen ${existingHandoff.generation + 1}). Stopping parent run.`;
             return {
                 terminationBehavior: "terminate",
-                metadata: {
-                    user_markdown: `**billion-context:** Thread handed off cleanly to continuation conversation \`${childId}\` (gen ${existingHandoff.generation + 1}). Stopping parent run.`,
-                },
+                injectSteps: [
+                    {
+                        systemMessage: {
+                            systemMessage: `[bili] Thread handed off cleanly to continuation conversation ${childId} (gen ${existingHandoff.generation + 1}). Stopping parent run.`,
+                            metadata: {
+                                user_markdown: notice,
+                            },
+                        },
+                    },
+                ],
             };
         }
 
-        // 2. Sync transcript and run kernel processTurn.
+        // 2. Sync transcript (without pre-running processTurn) and run kernel processTurn once.
         const session = syncConversationSession(store, conversationId, cfg, {
             rootConversationId: input.rootConversationId || conversationId,
             transcriptPath: input.transcriptPath,
             artifactDir: input.artifactDirectoryPath,
-            model: input.model,
+            model: input.modelName ?? input.model,
+            skipProcessTurn: true,
         });
 
         const conv = session.conversation;
@@ -89,7 +98,7 @@ export function handlePreInvocation(
             (invocationNum <= conv.lastNudgeInvocation ||
                 (invocationNum - conv.lastNudgeInvocation < 3 &&
                     session.tokenCount < conv.lastTokenCount + 25_000));
-        if (turnResult.nudge && !nudgeDebounced) {
+        if (turnResult.nudge?.shouldInject && !nudgeDebounced) {
             const rendered = renderNudgeText(turnResult.nudge);
             if (rendered.text.trim().length > 0) {
                 messagesToInject.push(
@@ -148,8 +157,14 @@ export function handlePreInvocation(
         if (messagesToInject.length === 0) return {};
 
         const output: HookOutput = {
-            injectSteps: [{ systemMessage: messagesToInject.join("\n\n") }],
-            ...(userMarkdown ? { metadata: { user_markdown: userMarkdown } } : {}),
+            injectSteps: [
+                {
+                    systemMessage: {
+                        systemMessage: messagesToInject.join("\n\n"),
+                        ...(userMarkdown ? { metadata: { user_markdown: userMarkdown } } : {}),
+                    },
+                },
+            ],
         };
         return output;
     } catch (err) {
