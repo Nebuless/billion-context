@@ -13,6 +13,12 @@ const OWN_FP = createHash("sha256").update(fs.readFileSync(OWN_SCRIPT)).digest("
 test("deploy-fleet.sh preserves launcher lane, BILI_PARENT_PID, and live watchdog watchers across restarts", () => {
     const src = fs.readFileSync(SCRIPT_PATH, "utf8");
     assert.ok(src.includes("/proc/{pid}/environ"), "reads running daemon environ before stopping it");
+    assert.ok(src.includes("chmod 600 \"$DAEMON_SNAP\""), "writes env snapshot to a mode-0600 file rather than passing secrets via argv");
+    assert.ok(src.includes("os.unlink(snap_path)"), "unlinks snapshot file immediately after reading");
+    assert.ok(src.includes("find_instance_for_pid"), "resolves daemon origin and lane from instance files before falling back to env/argv");
+    assert.ok(src.includes("ACP_PORT"), "honors ACP_PORT / BILI_PORT when instance file is absent");
+    assert.ok(src.includes("if launcher_owned and not health_ok:"), "refuses destructive restart when pre-install health probe fails");
+    assert.ok(src.includes("refusing to spawn a second writer"), "refuses to spawn if previous daemon did not exit after SIGTERM");
     assert.ok(src.includes("BILI_LAUNCHER_LANE"), "preserves BILI_LAUNCHER_LANE on restart");
     assert.ok(src.includes("BILI_PARENT_PID"), "re-arms watchdog via BILI_PARENT_PID from live watchers");
     assert.ok(src.includes("/__bili/watcher"), "re-registers additional live watchers after restart");
