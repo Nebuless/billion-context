@@ -18,13 +18,22 @@ interface ConversationMetadata {
     title?: string;
     model?: string;
     runState?: string;
+    tags?: string[];
     annotations?: ConversationAnnotations;
 }
 
+interface ConversationStateApi {
+    runState?: string;
+    summary?: string;
+    updateTime?: string;
+}
+
 export interface ConversationRecordApi {
+    id?: string;
     conversationId?: string;
     metadata?: ConversationMetadata;
     annotations?: ConversationAnnotations;
+    state?: ConversationStateApi;
     runState?: string;
 }
 
@@ -44,6 +53,7 @@ interface CreateConversationResponse {
 
 interface ListConversationsResponse {
     conversations: ConversationRecordApi[];
+    nextPageToken?: string;
 }
 
 export class ConversationServiceError extends Error {
@@ -101,6 +111,7 @@ export class ConversationServiceClient {
             headers: {
                 "content-type": "application/json",
                 "connect-protocol-version": "1",
+                "x-antigravity-csrf-token": this.csrfToken,
                 "x-codeium-csrf-token": this.csrfToken,
                 "x-csrf-token": this.csrfToken,
             },
@@ -152,8 +163,8 @@ export class ConversationServiceClient {
             : undefined) as ConversationRecordApi | undefined;
         const conversationId =
             (typeof res.conversationId === "string" && res.conversationId) ||
-            conv?.conversationId ||
-            conv?.metadata?.conversationId ||
+            extractConversationId(conv) ||
+            (typeof res.id === "string" ? res.id : "") ||
             "";
         if (!conversationId) {
             throw new ConversationServiceError("CreateConversation returned no conversationId", 500);
@@ -161,13 +172,23 @@ export class ConversationServiceClient {
         return { conversationId, conversation: conv };
     }
 
-    async listConversations(opts?: { includeArchived?: boolean; projectId?: string }): Promise<ListConversationsResponse> {
+    async listConversations(opts?: {
+        includeArchived?: boolean;
+        projectId?: string;
+        pageSize?: number;
+        pageToken?: string;
+    }): Promise<ListConversationsResponse> {
         const body: Record<string, unknown> = {};
         if (opts?.includeArchived) body.includeArchived = true;
         if (opts?.projectId) body.projectId = opts.projectId;
+        if (opts?.pageSize && opts.pageSize > 0) body.pageSize = opts.pageSize;
+        if (opts?.pageToken) body.pageToken = opts.pageToken;
         const res = await this.rpc<Record<string, unknown>>("ListConversations", body);
         const list = Array.isArray(res.conversations) ? (res.conversations as ConversationRecordApi[]) : [];
-        return { conversations: list };
+        const nextPageToken = typeof res.nextPageToken === "string" && res.nextPageToken.length > 0
+            ? res.nextPageToken
+            : undefined;
+        return { conversations: list, nextPageToken };
     }
 
     async updateConversation(
@@ -185,9 +206,26 @@ export class ConversationServiceClient {
     }
 }
 
+export function extractConversationId(conv?: ConversationRecordApi | null): string | undefined {
+    if (!conv) return undefined;
+    const raw = conv.id ?? conv.conversationId ?? conv.metadata?.conversationId;
+    return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : undefined;
+}
+
 export function extractConversationTags(conv: ConversationRecordApi): string[] {
-    const tags = conv.annotations?.tags ?? conv.metadata?.annotations?.tags;
-    return Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string") : [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const sources = [conv.annotations?.tags, conv.metadata?.tags, conv.metadata?.annotations?.tags];
+    for (const src of sources) {
+        if (!Array.isArray(src)) continue;
+        for (const t of src) {
+            if (typeof t === "string" && t.length > 0 && !seen.has(t)) {
+                seen.add(t);
+                out.push(t);
+            }
+        }
+    }
+    return out;
 }
 
 export function isConversationArchived(conv: ConversationRecordApi): boolean {

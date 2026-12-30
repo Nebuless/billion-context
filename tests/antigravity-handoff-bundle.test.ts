@@ -63,7 +63,7 @@ async function startFakeLs(opts: {
     const state = { createCalls: 0, updateCalls: 0 };
 
     const server = http.createServer((req, res) => {
-        if (req.headers["x-codeium-csrf-token"] !== csrfToken) {
+        if (req.headers["x-antigravity-csrf-token"] !== csrfToken) {
             res.writeHead(403, { "content-type": "application/json" });
             res.end(JSON.stringify({ code: "permission_denied", message: "bad csrf" }));
             return;
@@ -89,15 +89,15 @@ async function startFakeLs(opts: {
                 }
                 res.writeHead(200, { "content-type": "application/json" });
                 res.end(JSON.stringify({
-                    conversation: {
-                        conversationId: conv.id,
-                        title: conv.title,
-                        metadata: {
-                            parentConversationId: conv.parentConversationId ?? "",
-                            model: conv.model ?? "",
-                        },
-                        annotations: { archived: conv.archived, tags: conv.tags },
+                    id: conv.id,
+                    metadata: {
+                        rootConversationId: conv.parentConversationId ? "root-conv-0" : conv.id,
+                        parentConversationId: conv.parentConversationId ?? "",
+                        model: conv.model ?? "",
+                        tags: conv.tags,
                     },
+                    annotations: { title: conv.title, archived: conv.archived, tags: conv.tags },
+                    state: { runState: conv.archived ? "RUN_STATE_IDLE" : "RUN_STATE_RUNNING" },
                 }));
                 return;
             }
@@ -106,13 +106,15 @@ async function startFakeLs(opts: {
                 res.writeHead(200, { "content-type": "application/json" });
                 res.end(JSON.stringify({
                     conversations: [...conversations.values()].map((c) => ({
-                        conversationId: c.id,
-                        title: c.title,
+                        id: c.id,
                         metadata: {
+                            rootConversationId: c.parentConversationId ? "root-conv-0" : c.id,
                             parentConversationId: c.parentConversationId ?? "",
                             model: c.model ?? "",
+                            tags: c.tags,
                         },
-                        annotations: { archived: c.archived, tags: c.tags },
+                        annotations: { title: c.title, archived: c.archived, tags: c.tags },
+                        state: { runState: c.archived ? "RUN_STATE_IDLE" : "RUN_STATE_RUNNING" },
                     })),
                 }));
                 return;
@@ -148,7 +150,17 @@ async function startFakeLs(opts: {
                     prompt: promptText,
                 });
                 res.writeHead(200, { "content-type": "application/json" });
-                res.end(JSON.stringify({ conversationId: newId }));
+                res.end(JSON.stringify({
+                    conversation: {
+                        id: newId,
+                        metadata: {
+                            rootConversationId: newId,
+                            tags: initialTags,
+                        },
+                        annotations: { title: String(body.title ?? "Continuation") },
+                        state: { runState: "RUN_STATE_RUNNING" },
+                    },
+                }));
                 return;
             }
 
@@ -166,10 +178,10 @@ async function startFakeLs(opts: {
                 if (Array.isArray(ann.tags)) conv.tags = [...ann.tags];
                 res.writeHead(200, { "content-type": "application/json" });
                 res.end(JSON.stringify({
-                    conversation: {
-                        conversationId: conv.id,
-                        annotations: { archived: conv.archived, tags: conv.tags },
-                    },
+                    id: conv.id,
+                    metadata: { tags: conv.tags },
+                    annotations: { title: conv.title, archived: conv.archived, tags: conv.tags },
+                    state: { runState: conv.archived ? "RUN_STATE_CANCELLING" : "RUN_STATE_RUNNING" },
                 }));
                 return;
             }

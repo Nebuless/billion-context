@@ -278,7 +278,10 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             cwd: opts.cwd ?? process.cwd(),
         });
 
-        const parentTitle = parentMeta?.metadata?.title?.trim() || "Session";
+        const parentTitle =
+            parentMeta?.annotations?.title?.trim() ||
+            parentMeta?.metadata?.title?.trim() ||
+            "Session";
         const cleanTitle = parentTitle.replace(/\s*·\s*cont\.\s*g\d+$/i, "");
         const childTitle = `${cleanTitle} · cont. g${conv.generation + 1}`;
         const childTags = [

@@ -8,6 +8,7 @@ import type { AntigravityStore } from "../store.js";
 import type { HandoffJournalRecord, HandoffMode } from "../types.js";
 import {
     ConversationServiceClient,
+    extractConversationId,
     extractConversationTags,
     type ConversationRecordApi,
 } from "./conversation-service.js";
@@ -34,10 +35,20 @@ async function findChildByHandoffTag(
     projectId?: string,
 ): Promise<ConversationRecordApi | null> {
     const tag = handoffTag(handoffId);
-    const { conversations } = await client.listConversations({ includeArchived: true, projectId });
-    for (const c of conversations) {
-        const tags = extractConversationTags(c);
-        if (tags.includes(tag)) return c;
+    let pageToken: string | undefined;
+    for (let page = 0; page < 5; page++) {
+        const { conversations, nextPageToken } = await client.listConversations({
+            includeArchived: true,
+            projectId,
+            pageSize: 100,
+            pageToken,
+        });
+        for (const c of conversations) {
+            const tags = extractConversationTags(c);
+            if (tags.includes(tag)) return c;
+        }
+        if (!nextPageToken) break;
+        pageToken = nextPageToken;
     }
     return null;
 }
@@ -197,7 +208,7 @@ export async function acquireOrRecoverHandoff(params: {
     // our handoff tag (crash-recovery idempotency).
     try {
         const existingChild = await findChildByHandoffTag(params.client, rec.handoffId, params.projectId);
-        const childId = existingChild?.conversationId ?? existingChild?.metadata?.conversationId;
+        const childId = extractConversationId(existingChild);
         if (childId) {
             const updated = params.store.updateHandoffState(rec.handoffId, {
                 state: "CHILD_VERIFIED",

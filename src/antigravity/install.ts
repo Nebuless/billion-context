@@ -77,7 +77,7 @@ function writeJsonAtomicWithBackup(filePath: string, obj: Record<string, unknown
     fs.renameSync(tmp, filePath);
 }
 
-function enablePluginInGeminiConfig(configPath: string, pluginDir: string): void {
+function enablePluginInGeminiConfig(configPath: string): void {
     const cfg = readJsonObject(configPath);
     const plugins =
         cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
@@ -90,17 +90,14 @@ function enablePluginInGeminiConfig(configPath: string, pluginDir: string): void
             ? { ...(plugins["billion-context"] as Record<string, unknown>) }
             : {};
 
+    // Keep config.json strictly minimal (matching Antigravity's protojson schema
+    // used by tokeneconomizer: `{ enabled: true }`, no unknown custom keys).
     plugins["billion-context"] = {
         ...existing,
         enabled: true,
-        installProvenance: {
-            installedAt: new Date().toISOString(),
-            installedBy: "billion-context",
-        },
-        installedFrom: {
-            localPath: pluginDir,
-        },
     };
+    delete (plugins["billion-context"] as Record<string, unknown>).installProvenance;
+    delete (plugins["billion-context"] as Record<string, unknown>).installedFrom;
     cfg.plugins = plugins;
     writeJsonAtomicWithBackup(configPath, cfg);
 }
@@ -146,7 +143,7 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
         nodeExecPath: opts.nodeExecPath,
     });
 
-    enablePluginInGeminiConfig(configPath, pluginDir);
+    enablePluginInGeminiConfig(configPath);
 
     let validated = false;
     let validationOutput: string | undefined;
