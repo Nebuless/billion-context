@@ -1939,4 +1939,99 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             fs.rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it("Codex P2: partial compress batch includes range errors in receipt text and MCP structuredContent", async () => {
+        const dir = tmpDir("bili-agy-partial-compress-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const transcriptPath = path.join(dir, "transcript_full.jsonl");
+            const lines = [
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 0, text: "initial task" }),
+                JSON.stringify({
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 1,
+                    plannerResponse: { response: "early analysis " + "details ".repeat(400) },
+                }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 2, text: "follow-up 1" }),
+                JSON.stringify({
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 3,
+                    plannerResponse: { response: "early work " + "details ".repeat(400) },
+                }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 4, text: "middle question" }),
+                JSON.stringify({
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 5,
+                    plannerResponse: { response: "recent work " + "recent work item ".repeat(1200) },
+                }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 6, text: "recent prompt " + "recent work item ".repeat(1200) }),
+                JSON.stringify({
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 7,
+                    plannerResponse: { response: "recent reply " + "recent work item ".repeat(1200) },
+                }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 8, text: "latest prompt " + "recent work item ".repeat(1200) }),
+            ];
+            fs.writeFileSync(transcriptPath, `${lines.join("\n")}\n`, "utf8");
+
+            let r1 = "";
+            let r3 = "";
+            const store = AntigravityStore.open(dbPath);
+            try {
+                store.ensureConversation({
+                    conversationId: "partial-conv-1",
+                    rootConversationId: "partial-conv-1",
+                    transcriptPath,
+                });
+                const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+                const synced = syncConversationSession(store, "partial-conv-1", cfg, { transcriptPath });
+                r1 = synced.state.messageRefs.byRaw[synced.messages[1]!.id] ?? "";
+                r3 = synced.state.messageRefs.byRaw[synced.messages[3]!.id] ?? "";
+                assert.ok(r1 && r3);
+            } finally {
+                store.close();
+            }
+
+            const resp = await handleMcpRequest(
+                {
+                    jsonrpc: "2.0",
+                    id: 77,
+                    method: "tools/call",
+                    params: {
+                        name: "compress",
+                        arguments: {
+                            content:
+                                `${r1}–${r3} Valid early turns\n- Completed steps 1 through 3 with full detailed analysis and verified all intermediate findings.\n\n` +
+                                "m09990–m09999 Missing range\n- Attempted to compress a non-existent range that should be reported as an error in the partial receipt.",
+                        },
+                        _meta: {
+                            "antigravity.google/conversation_id": "partial-conv-1",
+                            "antigravity.google/root_conversation_id": "partial-conv-1",
+                        },
+                    },
+                },
+                { BILI_AGY_DATA_DIR: dir },
+            );
+
+            const result = resp?.result as {
+                isError?: boolean;
+                content?: Array<{ text?: string }>;
+                structuredContent?: { outcome?: string; blocksCreated?: number; errors?: string[] };
+            };
+            assert.notEqual(result.isError, true, result.content?.[0]?.text);
+            assert.equal(result.structuredContent?.outcome, "partial");
+            assert.equal(result.structuredContent?.blocksCreated, 1);
+            assert.ok(Array.isArray(result.structuredContent?.errors) && result.structuredContent!.errors!.length > 0);
+            const text = result.content?.[0]?.text ?? "";
+            assert.match(text, /Partially compressed 1 block\(s\)/);
+            assert.match(text, /errors:/);
+            assert.match(text, /m09990/);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });

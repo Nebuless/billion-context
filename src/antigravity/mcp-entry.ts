@@ -240,12 +240,13 @@ export function handleMcpRequest(
 
             if (toolName === "compress") {
                 const res = executeCompressTool(store, identity.conversationId, args, cfg);
+                const extra: Record<string, unknown> = { blocksCreated: res.blocksCreated };
+                if (res.errors && res.errors.length > 0) extra.errors = res.errors;
+                if (res.warnings && res.warnings.length > 0) extra.warnings = res.warnings;
                 return {
                     jsonrpc: "2.0",
                     id,
-                    result: res.ok
-                        ? toolSuccess(res.text, res.outcome, { blocksCreated: res.blocksCreated })
-                        : toolError(res.text, res.outcome),
+                    result: res.ok ? toolSuccess(res.text, res.outcome, extra) : toolError(res.text, res.outcome),
                 };
             }
 

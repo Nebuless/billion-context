@@ -240,6 +240,8 @@ interface CompressToolResult {
     text: string;
     outcome: "compressed" | "partial" | "noop" | "error";
     blocksCreated: number;
+    errors?: string[];
+    warnings?: string[];
 }
 
 /** Execute `compress` MCP tool against the local in-repo kernel.
@@ -275,24 +277,33 @@ export function executeCompressTool(
 
             const created = applied.result.blocksCreated;
             const errors = applied.result.errors;
+            const warnings = applied.result.warnings;
             if (created === 0) {
-                const notes = [...errors, ...applied.result.warnings];
+                const notes = [...errors, ...warnings];
                 const skipNote = notes.length > 0 ? notes.join("; ") : "nothing to compress";
                 return {
                     ok: errors.length === 0,
                     text: `[Compression no-op: ${skipNote}]`,
                     outcome: errors.length > 0 ? "error" : "noop",
                     blocksCreated: 0,
+                    ...(errors.length > 0 ? { errors } : {}),
+                    ...(warnings.length > 0 ? { warnings } : {}),
                 };
             }
-            const createdBlocks = applied.state.blocks.slice(-created);
+            const createdBlocks = applied.state.blocks.slice(Math.max(0, applied.state.blocks.length - created));
             const ids = createdBlocks.map((b) => `${b.blockId} (${b.startRef ?? "?"}-${b.endRef ?? "?"})`).join(", ");
-            const warnNote = applied.result.warnings.length > 0 ? ` (${applied.result.warnings.join("; ")})` : "";
+            const detailParts: string[] = [];
+            if (errors.length > 0) detailParts.push(`errors: ${errors.join("; ")}`);
+            if (warnings.length > 0) detailParts.push(`warnings: ${warnings.join("; ")}`);
+            const detailNote = detailParts.length > 0 ? ` (${detailParts.join("; ")})` : "";
+            const statusLabel = errors.length > 0 ? "Partially compressed" : "Compressed";
             return {
                 ok: true,
-                text: `[Compressed ${created} block(s): ${ids}${warnNote}. Persisted for lineage search & handoff seed.]`,
+                text: `[${statusLabel} ${created} block(s): ${ids}${detailNote}. Persisted for lineage search & handoff seed.]`,
                 outcome: errors.length > 0 ? "partial" : "compressed",
                 blocksCreated: created,
+                ...(errors.length > 0 ? { errors } : {}),
+                ...(warnings.length > 0 ? { warnings } : {}),
             };
         } catch (err) {
             return {
