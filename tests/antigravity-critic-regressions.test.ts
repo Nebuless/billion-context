@@ -391,6 +391,33 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
 
             const st = inspectAntigravityPluginStatus({ env });
             assert.ok(st.configParseError && st.configParseError.includes("Malformed JSON"));
+
+            // Codex P2: valid JSON with non-object `plugins` or `plugins["billion-context"]` must also abort
+            for (const badPayload of [
+                JSON.stringify({ plugins: ["tokeneconomizer"] }),
+                JSON.stringify({ plugins: "invalid" }),
+                JSON.stringify({ plugins: null }),
+                JSON.stringify({ plugins: { "billion-context": true } }),
+            ]) {
+                fs.writeFileSync(configPath, badPayload, "utf8");
+                assert.throws(
+                    () => installAntigravityPlugin({ env, skipValidate: true }),
+                    /to be a JSON object/,
+                );
+                assert.equal(fs.readFileSync(configPath, "utf8"), badPayload, "install must leave non-object plugins untouched");
+                assert.equal(
+                    fs.existsSync(path.join(cfgDir, "plugins", "billion-context")),
+                    false,
+                    "install must not write plugin files when config.plugins is malformed",
+                );
+                assert.throws(
+                    () => removeAntigravityPlugin({ env }),
+                    /to be a JSON object/,
+                );
+                assert.equal(fs.readFileSync(configPath, "utf8"), badPayload, "remove must leave non-object plugins untouched");
+                const badStatus = inspectAntigravityPluginStatus({ env });
+                assert.ok(badStatus.configParseError?.includes("to be a JSON object"));
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

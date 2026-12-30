@@ -68,9 +68,29 @@ function readJsonObjectStrict(filePath: string): Record<string, unknown> {
     return parsed as Record<string, unknown>;
 }
 
+function readGeminiConfigStrict(filePath: string): Record<string, unknown> {
+    const cfg = readJsonObjectStrict(filePath);
+    if ("plugins" in cfg && cfg.plugins !== undefined) {
+        if (!cfg.plugins || typeof cfg.plugins !== "object" || Array.isArray(cfg.plugins)) {
+            throw new Error(`Expected "plugins" in ${filePath} to be a JSON object — refusing to overwrite`);
+        }
+        const pluginsObj = cfg.plugins as Record<string, unknown>;
+        if (
+            "billion-context" in pluginsObj &&
+            pluginsObj["billion-context"] !== undefined &&
+            (!pluginsObj["billion-context"] ||
+                typeof pluginsObj["billion-context"] !== "object" ||
+                Array.isArray(pluginsObj["billion-context"]))
+        ) {
+            throw new Error(`Expected "plugins.billion-context" in ${filePath} to be a JSON object — refusing to overwrite`);
+        }
+    }
+    return cfg;
+}
+
 function readJsonObjectSafe(filePath: string): { data: Record<string, unknown>; parseError: string | null } {
     try {
-        return { data: readJsonObjectStrict(filePath), parseError: null };
+        return { data: readGeminiConfigStrict(filePath), parseError: null };
     } catch (err) {
         return { data: {}, parseError: err instanceof Error ? err.message : String(err) };
     }
@@ -92,17 +112,13 @@ function writeJsonAtomicWithBackup(filePath: string, obj: Record<string, unknown
 }
 
 function enablePluginInGeminiConfig(configPath: string): void {
-    const cfg = readJsonObjectStrict(configPath);
-    const plugins =
-        cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
-            ? { ...(cfg.plugins as Record<string, unknown>) }
-            : {};
-    const existing =
-        plugins["billion-context"] &&
-        typeof plugins["billion-context"] === "object" &&
-        !Array.isArray(plugins["billion-context"])
-            ? { ...(plugins["billion-context"] as Record<string, unknown>) }
-            : {};
+    const cfg = readGeminiConfigStrict(configPath);
+    const plugins = cfg.plugins
+        ? { ...(cfg.plugins as Record<string, unknown>) }
+        : {};
+    const existing = plugins["billion-context"]
+        ? { ...(plugins["billion-context"] as Record<string, unknown>) }
+        : {};
 
     // Keep config.json strictly minimal (matching Antigravity's protojson schema
     // used by tokeneconomizer: `{ enabled: true }`, no unknown custom keys).
@@ -118,8 +134,8 @@ function enablePluginInGeminiConfig(configPath: string): void {
 
 function disableAndRemovePluginFromGeminiConfig(configPath: string): boolean {
     if (!fs.existsSync(configPath)) return false;
-    const cfg = readJsonObjectStrict(configPath);
-    if (!cfg.plugins || typeof cfg.plugins !== "object" || Array.isArray(cfg.plugins)) {
+    const cfg = readGeminiConfigStrict(configPath);
+    if (!cfg.plugins) {
         return false;
     }
     const plugins = { ...(cfg.plugins as Record<string, unknown>) };
@@ -153,7 +169,7 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
 
     // Validate config.json BEFORE writing plugin files so malformed user
     // config aborts cleanly without leaving partial state (M-2).
-    readJsonObjectStrict(configPath);
+    readGeminiConfigStrict(configPath);
 
     const manifest = generateAntigravityPluginBundle({
         targetDir: pluginDir,
