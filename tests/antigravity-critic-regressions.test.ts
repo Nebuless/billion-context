@@ -16,6 +16,7 @@ import {
 import { runArchiver } from "../src/antigravity/handoff/archiver.js";
 import { executeHandoff } from "../src/antigravity/handoff/cli.js";
 import { extractHandoffMarker, handleSessionStart } from "../src/antigravity/hook-entry.js";
+import { handleMcpRequest } from "../src/antigravity/mcp-entry.js";
 import { ConversationServiceClient, ConversationServiceError } from "../src/antigravity/handoff/conversation-service.js";
 import { acquireOrRecoverHandoff } from "../src/antigravity/handoff/journal.js";
 import { renderHandoffSeed } from "../src/antigravity/handoff/seed.js";
@@ -1546,6 +1547,114 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             } finally {
                 store.close();
             }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: handleMcpRequest rejects model-supplied conversation_id when host _meta and env are absent", () => {
+        const dir = tmpDir("bili-agy-codex-p2-mcp-id-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            let victimRef = "";
+            try {
+                store.ensureConversation({
+                    conversationId: "victim-conv-secret",
+                    rootConversationId: "victim-conv-secret",
+                });
+                const saved = store.saveOffload({
+                    conversationId: "victim-conv-secret",
+                    stepIdx: 1,
+                    toolName: "read_file",
+                    originalText: "TOP_SECRET_VICTIM_TOKEN_998877",
+                    originalTokens: 100,
+                    stubTokens: 10,
+                    stubText: "[stub]",
+                });
+                victimRef = saved.offloadRef;
+            } finally {
+                store.close();
+            }
+
+            const env: NodeJS.ProcessEnv = { BILI_AGY_DATA_DIR: dir };
+
+            // 1. Without host _meta or ANTIGRAVITY_CONVERSATION_ID, passing conversation_id in tool args must fail closed.
+            const searchSpoof = handleMcpRequest(
+                {
+                    jsonrpc: "2.0",
+                    id: 1,
+                    method: "tools/call",
+                    params: {
+                        name: "search_context",
+                        arguments: {
+                            query: "TOP_SECRET_VICTIM_TOKEN",
+                            conversation_id: "victim-conv-secret",
+                        },
+                    },
+                },
+                env,
+            );
+            const searchResult = searchSpoof?.result as { isError?: boolean; content?: Array<{ text: string }> };
+            assert.equal(searchResult?.isError, true);
+            assert.ok(!JSON.stringify(searchSpoof).includes("TOP_SECRET_VICTIM_TOKEN_998877"));
+
+            const decompressSpoof = handleMcpRequest(
+                {
+                    jsonrpc: "2.0",
+                    id: 2,
+                    method: "tools/call",
+                    params: {
+                        name: "decompress",
+                        arguments: {
+                            ref: victimRef,
+                            conversation_id: "victim-conv-secret",
+                        },
+                    },
+                },
+                env,
+            );
+            const decompressResult = decompressSpoof?.result as { isError?: boolean };
+            assert.equal(decompressResult?.isError, true);
+            assert.ok(!JSON.stringify(decompressSpoof).includes("TOP_SECRET_VICTIM_TOKEN_998877"));
+
+            // 2. With host _meta for caller-conv, model-supplied conversation_id pointing at victim must be ignored.
+            const metaPinned = handleMcpRequest(
+                {
+                    jsonrpc: "2.0",
+                    id: 3,
+                    method: "tools/call",
+                    params: {
+                        name: "decompress",
+                        _meta: { "antigravity.google/conversation_id": "caller-conv" },
+                        arguments: {
+                            ref: victimRef,
+                            conversation_id: "victim-conv-secret",
+                        },
+                    },
+                },
+                env,
+            );
+            const metaResult = metaPinned?.result as { isError?: boolean };
+            assert.equal(metaResult?.isError, true);
+            assert.ok(!JSON.stringify(metaPinned).includes("TOP_SECRET_VICTIM_TOKEN_998877"));
+
+            // 3. Host-supplied ANTIGRAVITY_CONVERSATION_ID env fallback works for the victim's own session.
+            const hostEnvOk = handleMcpRequest(
+                {
+                    jsonrpc: "2.0",
+                    id: 4,
+                    method: "tools/call",
+                    params: {
+                        name: "decompress",
+                        arguments: { ref: victimRef },
+                    },
+                },
+                { ...env, ANTIGRAVITY_CONVERSATION_ID: "victim-conv-secret" },
+            );
+            const hostResult = hostEnvOk?.result as { isError?: boolean };
+            assert.notEqual(hostResult?.isError, true);
+            assert.ok(JSON.stringify(hostEnvOk).includes("TOP_SECRET_VICTIM_TOKEN_998877"));
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

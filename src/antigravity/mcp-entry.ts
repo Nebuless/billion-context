@@ -61,10 +61,6 @@ export const MCP_TOOLS = [
                     description:
                         "One plain string holding all ranges to compress — each block starts with an 'm00001-m00020 topic' header line followed by the summary.",
                 },
-                conversation_id: {
-                    type: "string",
-                    description: "Optional conversation id fallback when host _meta is absent.",
-                },
             },
             required: ["content"],
         },
@@ -83,7 +79,6 @@ export const MCP_TOOLS = [
                 full: { type: "boolean", description: "Restore all the way to original messages." },
                 toFile: { type: "string", description: "Write restored content to this path instead of returning inline." },
                 conversation: { type: "string", description: "Target conversation id or 'gen:<n>'." },
-                conversation_id: { type: "string", description: "Optional caller conversation id fallback." },
             },
         },
     },
@@ -103,7 +98,6 @@ export const MCP_TOOLS = [
                     enum: ["conversation", "lineage"],
                     description: "Search current conversation or entire handoff lineage.",
                 },
-                conversation_id: { type: "string", description: "Optional caller conversation id fallback." },
             },
             required: ["query"],
         },
@@ -115,9 +109,7 @@ export const MCP_TOOLS = [
         annotations: { readOnlyHint: true },
         inputSchema: {
             type: "object",
-            properties: {
-                conversation_id: { type: "string", description: "Optional caller conversation id fallback." },
-            },
+            properties: {},
         },
     },
     {
@@ -130,23 +122,29 @@ export const MCP_TOOLS = [
             type: "object",
             properties: {
                 previewSeed: { type: "boolean", description: "Include a dry-run preview of the handoff seed." },
-                conversation_id: { type: "string", description: "Optional caller conversation id fallback." },
             },
         },
     },
 ] as const;
 
-export function extractMcpCallerIdentity(params?: Record<string, unknown>, args?: Record<string, unknown>): McpCallerIdentity {
+/** Extract caller conversation identity exclusively from host-supplied channels
+ *  (`params._meta["antigravity.google/*"]` or host process env). Never trusts
+ *  model-controlled tool arguments such as `args.conversation_id` (Codex P2). */
+export function extractMcpCallerIdentity(
+    params?: Record<string, unknown>,
+    env: NodeJS.ProcessEnv = process.env,
+): McpCallerIdentity {
     const meta = params && typeof params._meta === "object" && params._meta !== null
         ? (params._meta as Record<string, unknown>)
         : {};
     const convFromMeta = typeof meta[AGY_META_CONVERSATION_ID] === "string" ? meta[AGY_META_CONVERSATION_ID].trim() : undefined;
     const rootFromMeta = typeof meta[AGY_META_ROOT_CONVERSATION_ID] === "string" ? meta[AGY_META_ROOT_CONVERSATION_ID].trim() : undefined;
     const artFromMeta = typeof meta[AGY_META_ARTIFACTS_DIR] === "string" ? meta[AGY_META_ARTIFACTS_DIR].trim() : undefined;
-    const convFromArgs = typeof args?.conversation_id === "string" ? args.conversation_id.trim() : undefined;
+    const convFromEnv = typeof env.ANTIGRAVITY_CONVERSATION_ID === "string" ? env.ANTIGRAVITY_CONVERSATION_ID.trim() : undefined;
+    const rootFromEnv = typeof env.ANTIGRAVITY_ROOT_CONVERSATION_ID === "string" ? env.ANTIGRAVITY_ROOT_CONVERSATION_ID.trim() : undefined;
     return {
-        conversationId: convFromMeta || convFromArgs || undefined,
-        rootConversationId: rootFromMeta || undefined,
+        conversationId: convFromMeta || convFromEnv || undefined,
+        rootConversationId: rootFromMeta || rootFromEnv || undefined,
         artifactsDir: artFromMeta || undefined,
     };
 }
@@ -219,13 +217,13 @@ export function handleMcpRequest(
             };
         }
 
-        const identity = extractMcpCallerIdentity(params, args);
+        const identity = extractMcpCallerIdentity(params, env);
         if (!identity.conversationId) {
             return {
                 jsonrpc: "2.0",
                 id,
                 result: toolError(
-                    `${toolName}: could not identify conversation (missing _meta["${AGY_META_CONVERSATION_ID}"] and conversation_id arg).`,
+                    `${toolName}: could not identify conversation (missing host-supplied _meta["${AGY_META_CONVERSATION_ID}"] or ANTIGRAVITY_CONVERSATION_ID).`,
                 ),
             };
         }
