@@ -74,99 +74,104 @@ export function handlePreInvocation(
             };
         }
 
-        // 2. Sync transcript (without pre-running processTurn) and run kernel processTurn once.
-        const session = syncConversationSession(store, conversationId, cfg, {
-            rootConversationId: input.rootConversationId || conversationId,
-            transcriptPath: input.transcriptPath,
-            artifactDir: input.artifactDirectoryPath,
-            model: input.modelName ?? input.model,
-            skipProcessTurn: true,
-        });
+        // 2. Atomically sync transcript, run kernel processTurn, and update
+        // metrics inside one BEGIN IMMEDIATE transaction so concurrent MCP
+        // compress calls or sibling hooks cannot be clobbered by a stale snapshot.
+        return store.transaction(() => {
+            const prevTokenCount = store.getConversation(conversationId)?.lastTokenCount ?? 0;
+            const session = syncConversationSession(store, conversationId, cfg, {
+                rootConversationId: input.rootConversationId || conversationId,
+                transcriptPath: input.transcriptPath,
+                artifactDir: input.artifactDirectoryPath,
+                model: input.modelName ?? input.model,
+                skipProcessTurn: true,
+            });
 
-        const conv = session.conversation;
-        const turnResult = runKernelProcessTurn(store, session, cfg);
+            const conv = session.conversation;
+            const turnResult = runKernelProcessTurn(store, session, cfg);
 
-        const messagesToInject: string[] = [];
-        let userMarkdown: string | undefined;
-        let nextNudgeInv = conv.lastNudgeInvocation;
-        let nextPrepareInv = conv.lastPrepareInvocation;
-        let nextTriggerInv = conv.lastTriggerInvocation;
+            const messagesToInject: string[] = [];
+            let userMarkdown: string | undefined;
+            let nextNudgeInv = conv.lastNudgeInvocation;
+            let nextPrepareInv = conv.lastPrepareInvocation;
+            let nextTriggerInv = conv.lastTriggerInvocation;
 
-        // 3. Kernel nudge (KDD #8: flat 50K growth cadence), debounced across consecutive invocations.
-        const nudgeDebounced =
-            conv.lastNudgeInvocation >= 0 &&
-            (invocationNum <= conv.lastNudgeInvocation ||
-                (invocationNum - conv.lastNudgeInvocation < 3 &&
-                    session.tokenCount < conv.lastTokenCount + 25_000));
-        if (turnResult.nudge?.shouldInject && !nudgeDebounced) {
-            const rendered = renderNudgeText(turnResult.nudge);
-            if (rendered.text.trim().length > 0) {
-                messagesToInject.push(
-                    `[bili] ${rendered.text}\n(Note: Antigravity is a host-additive environment; \`compress\` persists summaries for lineage search and thread handoff.)`,
-                );
-                nextNudgeInv = invocationNum;
-            }
-        }
-
-        // 4. Handoff threshold advisories (top-level conversations only, AC-9).
-        const topLevel = isTopLevelConversation(input);
-        if (topLevel && cfg.handoff.mode !== "off") {
-            const thresholds = resolveHandoffThresholds(conv.contextWindow, cfg.handoff);
-            const tok = session.tokenCount;
-            const handoffCmd = resolveHandoffCommandPath(env);
-
-            if (tok >= thresholds.emergency) {
-                messagesToInject.push(
-                    `[bili] URGENT HANDOFF REQUIRED: Live context is ~${tok.toLocaleString()} tokens (emergency threshold ${thresholds.emergency.toLocaleString()}). ` +
-                    `Run \`compress\` for any unfolded completed work, then immediately run in the shell:\n` +
-                    `  "${handoffCmd}" --reason emergency\n` +
-                    `Do nothing else after running that command.`,
-                );
-                userMarkdown = `**billion-context:** Context reached ~${tok.toLocaleString()} tokens (emergency handoff threshold). Initiating seamless thread handoff.`;
-                nextTriggerInv = invocationNum;
-            } else if (tok >= thresholds.trigger) {
-                const shouldRemind =
-                    conv.lastTriggerInvocation < 0 ||
-                    (invocationNum > conv.lastTriggerInvocation && invocationNum - conv.lastTriggerInvocation >= 2);
-                if (shouldRemind) {
+            // 3. Kernel nudge (KDD #8: flat 50K growth cadence), debounced across consecutive invocations.
+            const nudgeDebounced =
+                conv.lastNudgeInvocation >= 0 &&
+                (invocationNum <= conv.lastNudgeInvocation ||
+                    (invocationNum - conv.lastNudgeInvocation < 3 &&
+                        session.tokenCount < prevTokenCount + 25_000));
+            if (turnResult.nudge?.shouldInject && !nudgeDebounced) {
+                const rendered = renderNudgeText(turnResult.nudge);
+                if (rendered.text.trim().length > 0) {
                     messagesToInject.push(
-                        `[bili] Context is ~${tok.toLocaleString()} tokens (handoff trigger ${thresholds.trigger.toLocaleString()}). ` +
-                        `Run \`compress\` for any unfolded completed work, then run exactly:\n` +
-                        `  "${handoffCmd}" --reason threshold\n` +
-                        `Do nothing else after it.`,
+                        `[bili] ${rendered.text}\n(Note: Antigravity is a host-additive environment; \`compress\` persists summaries for lineage search and thread handoff.)`,
                     );
-                    userMarkdown = `**billion-context:** Context reached ~${tok.toLocaleString()} tokens. Preparing seamless continuation handoff.`;
-                    nextTriggerInv = invocationNum;
+                    nextNudgeInv = invocationNum;
                 }
-            } else if (tok >= thresholds.prepare && conv.lastPrepareInvocation < 0) {
-                messagesToInject.push(
-                    `[bili] Context is ~${tok.toLocaleString()} tokens (prepare threshold ${thresholds.prepare.toLocaleString()}). ` +
-                    `Please fold completed work ranges with \`compress\` now so the upcoming thread handoff seed is compact and accurate.`,
-                );
-                nextPrepareInv = invocationNum;
             }
-        }
 
-        store.updateConversationMetrics(conversationId, {
-            lastInvocationNum: invocationNum,
-            lastNudgeInvocation: nextNudgeInv,
-            lastPrepareInvocation: nextPrepareInv,
-            lastTriggerInvocation: nextTriggerInv,
-        });
+            // 4. Handoff threshold advisories (top-level conversations only, AC-9).
+            const topLevel = isTopLevelConversation(input);
+            if (topLevel && cfg.handoff.mode !== "off") {
+                const thresholds = resolveHandoffThresholds(conv.contextWindow, cfg.handoff);
+                const tok = session.tokenCount;
+                const handoffCmd = resolveHandoffCommandPath(env);
 
-        if (messagesToInject.length === 0) return {};
+                if (tok >= thresholds.emergency) {
+                    messagesToInject.push(
+                        `[bili] URGENT HANDOFF REQUIRED: Live context is ~${tok.toLocaleString()} tokens (emergency threshold ${thresholds.emergency.toLocaleString()}). ` +
+                        `Run \`compress\` for any unfolded completed work, then immediately run in the shell:\n` +
+                        `  "${handoffCmd}" --reason emergency\n` +
+                        `Do nothing else after running that command.`,
+                    );
+                    userMarkdown = `**billion-context:** Context reached ~${tok.toLocaleString()} tokens (emergency handoff threshold). Initiating seamless thread handoff.`;
+                    nextTriggerInv = invocationNum;
+                } else if (tok >= thresholds.trigger) {
+                    const shouldRemind =
+                        conv.lastTriggerInvocation < 0 ||
+                        (invocationNum > conv.lastTriggerInvocation && invocationNum - conv.lastTriggerInvocation >= 2);
+                    if (shouldRemind) {
+                        messagesToInject.push(
+                            `[bili] Context is ~${tok.toLocaleString()} tokens (handoff trigger ${thresholds.trigger.toLocaleString()}). ` +
+                            `Run \`compress\` for any unfolded completed work, then run exactly:\n` +
+                            `  "${handoffCmd}" --reason threshold\n` +
+                            `Do nothing else after it.`,
+                        );
+                        userMarkdown = `**billion-context:** Context reached ~${tok.toLocaleString()} tokens. Preparing seamless continuation handoff.`;
+                        nextTriggerInv = invocationNum;
+                    }
+                } else if (tok >= thresholds.prepare && conv.lastPrepareInvocation < 0) {
+                    messagesToInject.push(
+                        `[bili] Context is ~${tok.toLocaleString()} tokens (prepare threshold ${thresholds.prepare.toLocaleString()}). ` +
+                        `Please fold completed work ranges with \`compress\` now so the upcoming thread handoff seed is compact and accurate.`,
+                    );
+                    nextPrepareInv = invocationNum;
+                }
+            }
 
-        const output: HookOutput = {
-            injectSteps: [
-                {
-                    systemMessage: {
-                        systemMessage: messagesToInject.join("\n\n"),
-                        ...(userMarkdown ? { metadata: { user_markdown: userMarkdown } } : {}),
+            store.updateConversationMetrics(conversationId, {
+                lastInvocationNum: invocationNum,
+                lastNudgeInvocation: nextNudgeInv,
+                lastPrepareInvocation: nextPrepareInv,
+                lastTriggerInvocation: nextTriggerInv,
+            });
+
+            if (messagesToInject.length === 0) return {};
+
+            const output: HookOutput = {
+                injectSteps: [
+                    {
+                        systemMessage: {
+                            systemMessage: messagesToInject.join("\n\n"),
+                            ...(userMarkdown ? { metadata: { user_markdown: userMarkdown } } : {}),
+                        },
                     },
-                },
-            ],
-        };
-        return output;
+                ],
+            };
+            return output;
+        });
     } catch (err) {
         agyLog("error", `PreInvocation failed (fail-open): ${err instanceof Error ? err.message : String(err)}`);
         return {};

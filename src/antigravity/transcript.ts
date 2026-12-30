@@ -42,6 +42,15 @@ function extractTextFromParts(parts: unknown): string | undefined {
     return out.length > 0 ? out.join("\n") : undefined;
 }
 
+function parseTimestamp(tsRaw: unknown): number | undefined {
+    if (typeof tsRaw === "number" && Number.isFinite(tsRaw)) return tsRaw;
+    if (typeof tsRaw === "string") {
+        const parsed = Date.parse(tsRaw);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+}
+
 /** Parse one JSONL line from Antigravity's transcript_full.jsonl into a
  *  normalized step. Returns null for empty/malformed lines. */
 export function parseTranscriptLine(line: string, fallbackStepIdx: number): ParsedTranscriptStep | null {
@@ -64,13 +73,7 @@ export function parseTranscriptLine(line: string, fallbackStepIdx: number): Pars
         fallbackStepIdx;
     const type = String(obj.type ?? obj.step_type ?? obj.kind ?? "UNKNOWN").toUpperCase();
     const status = asString(obj.status)?.toUpperCase();
-    const tsRaw = obj.timestamp ?? obj.ts ?? obj.created_at;
-    const timestamp =
-        typeof tsRaw === "number" && Number.isFinite(tsRaw)
-            ? tsRaw
-            : typeof tsRaw === "string"
-                ? (Number.isFinite(Date.parse(tsRaw)) ? Date.parse(tsRaw) : undefined)
-                : undefined;
+    const timestamp = parseTimestamp(obj.timestamp ?? obj.ts ?? obj.created_at);
 
     if (type === "USER_INPUT" || type === "USER") {
         const payload = asRecord(obj.user_input) ?? asRecord(obj.userInput) ?? obj;
@@ -91,11 +94,12 @@ export function parseTranscriptLine(line: string, fallbackStepIdx: number): Pars
             asString(payload.modified_response) ??
             extractTextFromParts(payload.parts ?? payload.content) ??
             "";
-        const rawCalls = Array.isArray(payload.tool_calls)
-            ? payload.tool_calls
-            : Array.isArray(payload.toolCalls)
-                ? payload.toolCalls
-                : [];
+        let rawCalls: unknown[] = [];
+        if (Array.isArray(payload.tool_calls)) {
+            rawCalls = payload.tool_calls;
+        } else if (Array.isArray(payload.toolCalls)) {
+            rawCalls = payload.toolCalls;
+        }
         const toolCalls: Array<{ name: string; args?: Record<string, unknown> }> = [];
         for (const tc of rawCalls) {
             const tco = asRecord(tc);

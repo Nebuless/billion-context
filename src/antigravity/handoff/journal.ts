@@ -29,7 +29,7 @@ export function generationTag(generation: number): string {
 
 /** Look up an existing child conversation by `bili:hid:<handoffId>` tag via
  *  ListConversations so crash recovery after CreateConversation is idempotent. */
-async function findChildByHandoffTag(
+export async function findChildByHandoffTag(
     client: ConversationServiceClient,
     handoffId: string,
     projectId?: string,

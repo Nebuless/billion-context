@@ -324,7 +324,9 @@ function resolveTargetConversation(
     if (genMatch && genMatch[1]) {
         return store.getConversationByGeneration(currentConv.lineageId, Number(genMatch[1]));
     }
-    return store.getConversation(conversationArg.trim());
+    const target = store.getConversation(conversationArg.trim());
+    if (!target || target.lineageId !== currentConv.lineageId) return null;
+    return target;
 }
 
 interface DecompressToolResult {
@@ -355,9 +357,9 @@ export function executeDecompressTool(
         if (!offload) {
             return { ok: false, text: `decompress: offload ref "${ref}" not found`, outcome: "error" };
         }
-        // Verify offload belongs to the same lineage (never leak unrelated sessions).
+        // Verify offload belongs to the same lineage (fail closed; never leak unrelated sessions).
         const ownerConv = store.getConversation(offload.conversationId);
-        if (ownerConv && ownerConv.lineageId !== session.conversation.lineageId) {
+        if (!ownerConv || ownerConv.lineageId !== session.conversation.lineageId) {
             return { ok: false, text: `decompress: offload ref "${ref}" does not belong to this lineage`, outcome: "error" };
         }
         const original = store.getContent(offload.contentHash);

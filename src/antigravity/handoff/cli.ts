@@ -15,11 +15,13 @@ import { runArchiver } from "./archiver.js";
 import {
     ConversationServiceClient,
     ConversationServiceError,
+    extractConversationId,
     readLsCredentialsFromEnv,
     type ConversationRecordApi,
 } from "./conversation-service.js";
 import {
     acquireOrRecoverHandoff,
+    findChildByHandoffTag,
     generationTag,
     handoffTag,
     lineageTag,
@@ -345,7 +347,7 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
         ];
         const preferredModel = conv.model ?? parentMeta?.metadata?.model ?? undefined;
 
-        let createdId: string;
+        let createdId: string | undefined;
         try {
             const created = await client.createConversation({
                 projectId,
@@ -357,9 +359,24 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             });
             createdId = created.conversationId;
         } catch (firstErr) {
-            // D12: if copying parent model fails, retry once with omitted model (server default).
-            if (preferredModel) {
-                agyLog("warn", `[handoff] CreateConversation with model=${preferredModel} failed, retrying with server default: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`, env);
+            // Before any retry, check if the server actually created the child
+            // despite a timeout or connection drop (prevents duplicate children).
+            try {
+                const recovered = await findChildByHandoffTag(client, handoffId, projectId);
+                const recoveredId = recovered ? extractConversationId(recovered) : undefined;
+                if (recoveredId) {
+                    agyLog("info", `[handoff] Recovered child=${recoveredId} by tag after CreateConversation error`, env);
+                    createdId = recoveredId;
+                }
+            } catch (recoverErr) {
+                agyLog("warn", `[handoff] Tag recovery lookup failed after CreateConversation error: ${recoverErr instanceof Error ? recoverErr.message : String(recoverErr)}`, env);
+            }
+
+            // D12: only retry without model on a definitive client model-validation
+            // rejection — never treat ambiguous transport/timeout/5xx failures as
+            // rejected models.
+            if (!createdId && preferredModel && isDefinitiveModelRejection(firstErr)) {
+                agyLog("warn", `[handoff] CreateConversation rejected model=${preferredModel}, retrying with server default: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`, env);
                 try {
                     const retry = await client.createConversation({
                         projectId,
@@ -370,18 +387,32 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
                     });
                     createdId = retry.conversationId;
                 } catch (secondErr) {
-                    const msg = `CreateConversation failed: ${secondErr instanceof Error ? secondErr.message : String(secondErr)}`;
-                    store.updateHandoffState(handoffId, { state: "FAILED_SAFE", errorMessage: msg });
-                    const seedPath = writeManualSeedFile(conv.artifactDir, dataDir, conversationId, conv.generation, seed.seedText);
-                    return {
-                        ok: false,
-                        mode: "manual",
-                        handoffId,
-                        manualSeedPath: seedPath,
-                        message: `${msg}. Parent untouched; manual seed written to ${seedPath}.`,
-                    };
+                    try {
+                        const recovered = await findChildByHandoffTag(client, handoffId, projectId);
+                        const recoveredId = recovered ? extractConversationId(recovered) : undefined;
+                        if (recoveredId) {
+                            agyLog("info", `[handoff] Recovered child=${recoveredId} by tag after fallback retry error`, env);
+                            createdId = recoveredId;
+                        }
+                    } catch {
+                        // Fall through to FAILED_SAFE below.
+                    }
+                    if (!createdId) {
+                        const msg = `CreateConversation failed: ${secondErr instanceof Error ? secondErr.message : String(secondErr)}`;
+                        store.updateHandoffState(handoffId, { state: "FAILED_SAFE", errorMessage: msg });
+                        const seedPath = writeManualSeedFile(conv.artifactDir, dataDir, conversationId, conv.generation, seed.seedText);
+                        return {
+                            ok: false,
+                            mode: "manual",
+                            handoffId,
+                            manualSeedPath: seedPath,
+                            message: `${msg}. Parent untouched; manual seed written to ${seedPath}.`,
+                        };
+                    }
                 }
-            } else {
+            }
+
+            if (!createdId) {
                 const msg = `CreateConversation failed: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`;
                 store.updateHandoffState(handoffId, { state: "FAILED_SAFE", errorMessage: msg });
                 const seedPath = writeManualSeedFile(conv.artifactDir, dataDir, conversationId, conv.generation, seed.seedText);
@@ -448,6 +479,20 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
     }
 }
 
+function isDefinitiveModelRejection(err: unknown): boolean {
+    if (!(err instanceof ConversationServiceError)) return false;
+    if (err.status === 0 || err.status >= 500 || err.status === 408 || err.status === 429) {
+        return false;
+    }
+    const isClientValidation =
+        err.status === 400 ||
+        err.status === 422 ||
+        err.connectCode === "invalid_argument" ||
+        err.connectCode === "failed_precondition";
+    if (!isClientValidation && err.connectCode !== "not_found") return false;
+    return /\bmodel\b/i.test(err.message);
+}
+
 function getArg(argv: string[], flag: string): string | undefined {
     const idx = argv.indexOf(flag);
     return idx >= 0 ? argv[idx + 1] : undefined;
@@ -456,7 +501,15 @@ function getArg(argv: string[], flag: string): string | undefined {
 function isMainModule(): boolean {
     const invoked = process.argv[1];
     if (!invoked) return false;
-    return invoked.endsWith("antigravity-handoff.js") || invoked.endsWith("cli.ts");
+    try {
+        if (path.resolve(invoked) === path.resolve(fileURLToPath(import.meta.url))) {
+            return true;
+        }
+    } catch {
+        // Fallback for bundled/symlinked invocation paths below.
+    }
+    const normalized = invoked.replace(/\\/g, "/");
+    return normalized.endsWith("/antigravity-handoff.js") || normalized === "antigravity-handoff.js";
 }
 
 if (isMainModule()) {

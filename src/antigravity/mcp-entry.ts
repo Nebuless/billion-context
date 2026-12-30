@@ -309,11 +309,16 @@ export function handleMcpRequest(
                 const thresholds = resolveHandoffThresholds(session.conversation.contextWindow, cfg.handoff);
                 const journal = store.getHandoffByParent(identity.conversationId);
                 const handoffCmd = resolveHandoffCommandPath(env);
+                let journalSummary = "none";
+                if (journal) {
+                    const childSuffix = journal.childConversationId ? `, child=${journal.childConversationId}` : "";
+                    journalSummary = `${journal.state} (id=${journal.handoffId}${childSuffix})`;
+                }
                 const lines = [
                     `Handoff eligibility: ${topLevel && cfg.handoff.mode !== "off" ? "eligible" : "ineligible"} (topLevel=${topLevel}, mode=${cfg.handoff.mode})`,
                     `Lineage: ${session.conversation.lineageId} | Generation: ${session.conversation.generation}`,
                     `Live context: ~${session.tokenCount.toLocaleString()} tokens (prepare=${thresholds.prepare.toLocaleString()}, trigger=${thresholds.trigger.toLocaleString()}, emergency=${thresholds.emergency.toLocaleString()})`,
-                    `Journal: ${journal ? `${journal.state} (id=${journal.handoffId}${journal.childConversationId ? `, child=${journal.childConversationId}` : ""})` : "none"}`,
+                    `Journal: ${journalSummary}`,
                     `Execute via shell: "${handoffCmd}" --reason manual`,
                 ];
                 if (args.previewSeed === true) {

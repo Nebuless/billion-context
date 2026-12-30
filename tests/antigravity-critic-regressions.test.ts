@@ -10,10 +10,11 @@ import { loadAntigravityConfig } from "../src/antigravity/config.js";
 import {
     buildKernelConfig,
     executeCompressTool,
+    executeDecompressTool,
     syncConversationSession,
 } from "../src/antigravity/engine.js";
 import { executeHandoff } from "../src/antigravity/handoff/cli.js";
-import { ConversationServiceClient } from "../src/antigravity/handoff/conversation-service.js";
+import { ConversationServiceClient, ConversationServiceError } from "../src/antigravity/handoff/conversation-service.js";
 import { acquireOrRecoverHandoff } from "../src/antigravity/handoff/journal.js";
 import { renderHandoffSeed } from "../src/antigravity/handoff/seed.js";
 import {
@@ -21,6 +22,7 @@ import {
     installAntigravityPlugin,
     removeAntigravityPlugin,
 } from "../src/antigravity/install.js";
+import { handlePreInvocation } from "../src/antigravity/nudge.js";
 import { isProtectedOrOwnTool } from "../src/antigravity/offload.js";
 import { generateAntigravityPluginBundle } from "../src/antigravity/plugin-bundle.js";
 import { AntigravityStore } from "../src/antigravity/store.js";
@@ -488,6 +490,402 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             assert.equal(cfg.handoff.prepareTokens, 111000);
             assert.equal(cfg.handoff.triggerTokens, 222000);
             assert.equal(cfg.handoff.emergencyTokens, 333000);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("OCR-1 (HIGH): decompress rejects cross-lineage conversation IDs and orphan offloads", () => {
+        const dir = tmpDir("bili-agy-ocr1-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const tA = path.join(dir, "a.jsonl");
+            const tB = path.join(dir, "b.jsonl");
+            const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+
+            const filler = "detailed_analysis_token ".repeat(200);
+            const recentTail = "recent work item ".repeat(1200);
+            const linesA = [
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 0, text: "Start lineage A" }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 1, plannerResponse: { response: `SECRET_LINEAGE_A_PAYLOAD ${filler}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 2, text: "Continue A step 2" }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 3, plannerResponse: { response: `Step 2 details ${filler}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 4, text: "Continue A step 4" }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 5, plannerResponse: { response: `Step 4 details ${filler}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 6, text: `Continue A step 6 ${recentTail}` }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 7, plannerResponse: { response: `Step 6 details ${recentTail}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 8, text: `Latest user message A ${recentTail}` }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 9, plannerResponse: { response: `Final reply A ${recentTail}` } }),
+            ];
+            const linesB = [
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 0, text: "Unrelated session B" }),
+            ];
+            fs.writeFileSync(tA, linesA.join("\n") + "\n", "utf8");
+            fs.writeFileSync(tB, linesB.join("\n") + "\n", "utf8");
+
+            const store = AntigravityStore.open(dbPath);
+            const sessA = syncConversationSession(store, "conv-secret-A", cfg, { transcriptPath: tA });
+            syncConversationSession(store, "conv-other-B", cfg, { transcriptPath: tB });
+
+            const r1 = sessA.state.messageRefs.byRaw[sessA.messages[1]!.id];
+            const r3 = sessA.state.messageRefs.byRaw[sessA.messages[3]!.id];
+            assert.ok(r1 && r3);
+            const comp = executeCompressTool(
+                store,
+                "conv-secret-A",
+                {
+                    content:
+                        `${r1}–${r3} Secret\n` +
+                        "- Contains SECRET_LINEAGE_A_PAYLOAD from lineage A step 1 and step 2 details for regression testing.",
+                },
+                cfg,
+            );
+            assert.equal(comp.ok, true, comp.text);
+            assert.equal(comp.blocksCreated, 1, comp.text);
+
+            // Cross-lineage message ref and blockId attempts MUST fail closed
+            const leakMsg = executeDecompressTool(store, "conv-other-B", { ref: r1, conversation: "conv-secret-A" }, cfg);
+            assert.equal(leakMsg.ok, false);
+            assert.equal(leakMsg.text.includes("SECRET_LINEAGE_A_PAYLOAD"), false);
+
+            const leakBlk = executeDecompressTool(store, "conv-other-B", { blockId: "b1", conversation: "conv-secret-A" }, cfg);
+            assert.equal(leakBlk.ok, false);
+            assert.equal(leakBlk.text.includes("secret A"), false);
+
+            // Same-lineage child conversation CAN still read parent's block/message
+            store.ensureConversation({
+                conversationId: "conv-child-A2",
+                rootConversationId: "conv-child-A2",
+                lineageId: sessA.conversation.lineageId,
+                generation: 2,
+                parentConversationId: "conv-secret-A",
+            });
+            const sameLineage = executeDecompressTool(store, "conv-child-A2", { ref: r1, conversation: "conv-secret-A" }, cfg);
+            assert.equal(sameLineage.ok, true, sameLineage.text);
+            assert.ok(sameLineage.text.includes("SECRET_LINEAGE_A_PAYLOAD"));
+
+            // Orphan offload (owner conversation missing from agy_conversation) MUST fail closed
+            const orphanRec = store.saveOffload({
+                conversationId: "missing-owner-conv",
+                stepIdx: 0,
+                toolName: "read_file",
+                originalText: "ORPHAN_SECRET_CONTENT",
+                originalTokens: 3000,
+                stubTokens: 100,
+                stubText: "[stub]",
+            });
+            const orphanRes = executeDecompressTool(store, "conv-other-B", { ref: orphanRec.offloadRef }, cfg);
+            assert.equal(orphanRes.ok, false);
+            assert.equal(orphanRes.text.includes("ORPHAN_SECRET_CONTENT"), false);
+
+            store.close();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("OCR-2 (MEDIUM): fast-growth debounce bypass fires on >=25K token jump within 1-2 invocations", () => {
+        const dir = tmpDir("bili-agy-ocr2-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const transcriptPath = path.join(dir, "transcript.jsonl");
+            const env = { BILI_AGY_DATA_DIR: dir, BILI_AGY_NUDGE_GROWTH_TOKENS: "50000" };
+            const cfg = loadAntigravityConfig(env);
+            const bigWork = "detailed_analysis_finding ".repeat(3200);
+
+            const store = AntigravityStore.open(dbPath);
+            // Invocation 0: small baseline below 50K
+            const baseline = [
+                { type: "USER_INPUT", status: "DONE", stepIdx: 0, text: "Start work" },
+                {
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 1,
+                    plannerResponse: {
+                        response: "Initial plan.",
+                        usage: { input_tokens: 1_000, cache_read_tokens: 0 },
+                        model: "gemini-2.5-pro",
+                    },
+                },
+            ];
+            fs.writeFileSync(transcriptPath, baseline.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+            handlePreInvocation(
+                store,
+                { conversationId: "conv-ocr2", rootConversationId: "conv-ocr2", transcriptPath, invocationNum: 0 },
+                cfg,
+                env,
+            );
+
+            // Invocation 1: >50K foldable growth + protected tail -> emits first nudge
+            const wave1 = [
+                { type: "USER_INPUT", status: "DONE", stepIdx: 2, text: "Module A" },
+                { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 3, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                { type: "USER_INPUT", status: "DONE", stepIdx: 4, text: "Module B" },
+                { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 5, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                { type: "USER_INPUT", status: "DONE", stepIdx: 6, text: "Module C" },
+                { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 7, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                { type: "USER_INPUT", status: "DONE", stepIdx: 8, text: "Module D" },
+                { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 9, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                { type: "USER_INPUT", status: "DONE", stepIdx: 10, text: "Run checks" },
+                { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 11, plannerResponse: { response: "Checks ok.", model: "gemini-2.5-pro" } },
+                { type: "USER_INPUT", status: "DONE", stepIdx: 12, text: "Summary" },
+                {
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 13,
+                    plannerResponse: {
+                        response: "Summary wave 1.",
+                        usage: { input_tokens: 85_000, cache_read_tokens: 0 },
+                        model: "gemini-2.5-pro",
+                    },
+                },
+            ];
+            fs.appendFileSync(transcriptPath, wave1.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+
+            const out1 = handlePreInvocation(
+                store,
+                {
+                    conversationId: "conv-ocr2",
+                    rootConversationId: "conv-ocr2",
+                    transcriptPath,
+                    invocationNum: 1,
+                },
+                cfg,
+                env,
+            );
+            assert.ok(out1.injectSteps && out1.injectSteps.length > 0, "expected initial nudge at 85K tokens");
+
+            // Invocation 2 (diff = 1 < 3): jump +55K tokens (85K -> 140K) -> MUST bypass debounce (>=25K jump)
+            const wave2 = [
+                { type: "USER_INPUT", status: "DONE", stepIdx: 14, text: "Module E" },
+                { type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 15, plannerResponse: { response: bigWork, model: "gemini-2.5-pro" } },
+                { type: "USER_INPUT", status: "DONE", stepIdx: 16, text: "Module F" },
+                {
+                    type: "PLANNER_RESPONSE",
+                    status: "DONE",
+                    stepIdx: 17,
+                    plannerResponse: {
+                        response: "Summary wave 2.",
+                        usage: { input_tokens: 140_000, cache_read_tokens: 0 },
+                        model: "gemini-2.5-pro",
+                    },
+                },
+            ];
+            fs.appendFileSync(transcriptPath, wave2.map((l) => JSON.stringify(l)).join("\n") + "\n", "utf8");
+
+            const out2 = handlePreInvocation(
+                store,
+                {
+                    conversationId: "conv-ocr2",
+                    rootConversationId: "conv-ocr2",
+                    transcriptPath,
+                    invocationNum: 2,
+                },
+                cfg,
+                env,
+            );
+            assert.ok(out2.injectSteps && out2.injectSteps.length > 0, "fast-growth >=25K jump must bypass 3-invocation debounce");
+            store.close();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("OCR-3 & Codex P1: handlePreInvocation holds BEGIN IMMEDIATE transaction and preserves concurrent compress blocks", () => {
+        const dir = tmpDir("bili-agy-ocr3-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const transcriptPath = path.join(dir, "transcript.jsonl");
+            const env = { BILI_AGY_DATA_DIR: dir };
+            const cfg = loadAntigravityConfig(env);
+            const filler = "detailed_analysis_token ".repeat(200);
+            const recentTail = "recent work item ".repeat(1200);
+            const lines = [
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 0, text: "Initial task" }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 1, plannerResponse: { response: `Done part 1 ${filler}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 2, text: "Part 2" }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 3, plannerResponse: { response: `Done part 2 ${filler}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 4, text: "Part 3" }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 5, plannerResponse: { response: `Done part 3 ${filler}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 6, text: `Part 4 ${recentTail}` }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 7, plannerResponse: { response: `Done part 4 ${recentTail}` } }),
+                JSON.stringify({ type: "USER_INPUT", status: "DONE", stepIdx: 8, text: `Part 5 ${recentTail}` }),
+                JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", stepIdx: 9, plannerResponse: { response: `Final reply ${recentTail}` } }),
+            ];
+            fs.writeFileSync(transcriptPath, lines.join("\n") + "\n", "utf8");
+
+            const storeHook = AntigravityStore.open(dbPath);
+            const storeMcp = AntigravityStore.open(dbPath);
+
+            const init = syncConversationSession(storeMcp, "conv-ocr3", cfg, { transcriptPath });
+            const r1 = init.state.messageRefs.byRaw[init.messages[1]!.id];
+            const r3 = init.state.messageRefs.byRaw[init.messages[3]!.id];
+            assert.ok(r1 && r3);
+            const comp = executeCompressTool(
+                storeMcp,
+                "conv-ocr3",
+                {
+                    content:
+                        `${r1}–${r3} Parts 1-2\n` +
+                        "- Completed part 1 and part 2 implementation details with verified regression summary.",
+                },
+                cfg,
+            );
+            assert.equal(comp.ok, true, comp.text);
+            assert.equal(comp.blocksCreated, 1, comp.text);
+
+            // Hook runs handlePreInvocation on a separate SQLite connection
+            handlePreInvocation(
+                storeHook,
+                {
+                    conversationId: "conv-ocr3",
+                    rootConversationId: "conv-ocr3",
+                    transcriptPath,
+                    invocationNum: 1,
+                },
+                cfg,
+                env,
+            );
+
+            // Persisted block from MCP connection MUST remain intact
+            const after = syncConversationSession(storeMcp, "conv-ocr3", cfg, { transcriptPath });
+            assert.equal(after.state.blocks.length, 1, "PreInvocation transaction must never clobber compressed blocks");
+
+            storeHook.close();
+            storeMcp.close();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P1: ambiguous CreateConversation transport failure recovers by tag and never creates a duplicate child", async () => {
+        const dir = tmpDir("bili-agy-codex-p1-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            store.ensureConversation({
+                conversationId: "parent-timeout-1",
+                rootConversationId: "parent-timeout-1",
+                model: "gemini-2.5-pro",
+            });
+            store.close();
+
+            let createCalls = 0;
+            let serverCreatedChild: { id: string; tags: string[] } | null = null;
+            const fakeClient = {
+                async getConversation(id: string) {
+                    if (id === "parent-timeout-1") {
+                        return {
+                            id: "parent-timeout-1",
+                            metadata: {
+                                rootConversationId: "parent-timeout-1",
+                                parentConversationId: "",
+                                model: "gemini-2.5-pro",
+                                tags: [],
+                            },
+                            annotations: { title: "Timeout Parent", tags: [] },
+                        };
+                    }
+                    if (serverCreatedChild && id === serverCreatedChild.id) {
+                        return {
+                            id: serverCreatedChild.id,
+                            metadata: { tags: serverCreatedChild.tags },
+                            annotations: { tags: serverCreatedChild.tags },
+                        };
+                    }
+                    throw new ConversationServiceError("not found", 404, "not_found");
+                },
+                async listConversations() {
+                    return {
+                        conversations: serverCreatedChild
+                            ? [{ id: serverCreatedChild.id, annotations: { tags: serverCreatedChild.tags } }]
+                            : [],
+                    };
+                },
+                async createConversation(req: { tags?: string[] }) {
+                    createCalls++;
+                    // Server actually created the child, then connection dropped/timed out!
+                    serverCreatedChild = { id: "child-created-before-timeout", tags: [...(req.tags ?? [])] };
+                    throw new ConversationServiceError("Request timed out", 504, "deadline_exceeded");
+                },
+            } as unknown as ConversationServiceClient;
+
+            const env = {
+                BILI_AGY_DATA_DIR: dir,
+                ANTIGRAVITY_CONVERSATION_ID: "parent-timeout-1",
+                ANTIGRAVITY_ROOT_CONVERSATION_ID: "parent-timeout-1",
+                ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:49999",
+                ANTIGRAVITY_CSRF_TOKEN: "tok",
+                BILI_AGY_HANDOFF_MODE: "auto-headless",
+            };
+
+            const res = await executeHandoff({
+                reason: "timeout-recovery",
+                env,
+                client: fakeClient,
+                spawnArchiver: () => {},
+            });
+            assert.equal(res.ok, true, JSON.stringify(res));
+            assert.equal(res.childConversationId, "child-created-before-timeout");
+            assert.equal(createCalls, 1, "must recover already-created child by tag and NEVER issue a duplicate CreateConversation");
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P1: non-model transport error without server-side child fails safe without blind model-less retry", async () => {
+        const dir = tmpDir("bili-agy-codex-p1b-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            store.ensureConversation({
+                conversationId: "parent-503-1",
+                rootConversationId: "parent-503-1",
+                model: "gemini-2.5-pro",
+            });
+            store.close();
+
+            let createCalls = 0;
+            const fakeClient = {
+                async getConversation() {
+                    return {
+                        id: "parent-503-1",
+                        metadata: {
+                            rootConversationId: "parent-503-1",
+                            parentConversationId: "",
+                            model: "gemini-2.5-pro",
+                            tags: [],
+                        },
+                        annotations: { title: "503 Parent", tags: [] },
+                    };
+                },
+                async listConversations() {
+                    return { conversations: [] };
+                },
+                async createConversation() {
+                    createCalls++;
+                    throw new Error("fetch failed: ECONNRESET");
+                },
+            } as unknown as ConversationServiceClient;
+
+            const env = {
+                BILI_AGY_DATA_DIR: dir,
+                ANTIGRAVITY_CONVERSATION_ID: "parent-503-1",
+                ANTIGRAVITY_ROOT_CONVERSATION_ID: "parent-503-1",
+                ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:49999",
+                ANTIGRAVITY_CSRF_TOKEN: "tok",
+                BILI_AGY_HANDOFF_MODE: "auto-headless",
+            };
+
+            const res = await executeHandoff({
+                reason: "econnreset-no-retry",
+                env,
+                client: fakeClient,
+                spawnArchiver: () => {},
+            });
+            assert.equal(res.ok, false);
+            assert.equal(res.mode, "manual");
+            assert.equal(createCalls, 1, "ambiguous transport failure must NOT trigger a blind model-less retry");
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
