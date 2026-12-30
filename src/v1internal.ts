@@ -127,12 +127,14 @@ function isV1ResponseEnvelope(json: string): boolean {
 }
 
 // Outbound wrap: bare GenerateContentResponse → envelope. Idempotent and
-// pass-through for already-enveloped / non-JSON frames.
+// pass-through for already-enveloped, top-level API error, or non-JSON frames.
 export function wrapV1ResponseJson(json: string): string {
     if (isV1ResponseEnvelope(json)) return json;
     try {
         const obj = JSON.parse(json) as unknown;
         if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+            const rec = obj as Record<string, unknown>;
+            if (rec.error !== undefined && rec.candidates === undefined) return json;
             return JSON.stringify({ response: obj, traceId: "", metadata: {} });
         }
     } catch { /* not JSON */ }
