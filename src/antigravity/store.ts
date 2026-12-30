@@ -204,6 +204,25 @@ export function formatOffloadRef(conversationId: string, stepIdx: number): strin
     return `o${hash}-${stepIdx}`;
 }
 
+function chmodIfExists(filePath: string, mode: number): void {
+    if (process.platform === "win32") return;
+    try {
+        fs.chmodSync(filePath, mode);
+    } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT") {
+            throw err;
+        }
+    }
+}
+
+function tightenSqlitePermissions(dbPath: string): void {
+    if (process.platform === "win32" || dbPath === ":memory:") return;
+    chmodIfExists(dbPath, 0o600);
+    chmodIfExists(`${dbPath}-wal`, 0o600);
+    chmodIfExists(`${dbPath}-shm`, 0o600);
+}
+
 export class AntigravityStore {
     private readonly db: SqliteDatabase;
 
@@ -214,7 +233,19 @@ export class AntigravityStore {
     static open(dbPath: string, opts?: { readOnly?: boolean }): AntigravityStore {
         const readOnly = opts?.readOnly === true;
         if (!readOnly && dbPath !== ":memory:") {
-            fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+            const dir = path.dirname(dbPath);
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            if (process.platform !== "win32") {
+                fs.chmodSync(dir, 0o700);
+                // Pre-create DB file with 0o600 before SQLite opens/writes it,
+                // and tighten any pre-existing DB / WAL / SHM files so raw
+                // transcript history is never readable by other local users.
+                if (!fs.existsSync(dbPath)) {
+                    const fd = fs.openSync(dbPath, "a", 0o600);
+                    fs.closeSync(fd);
+                }
+                tightenSqlitePermissions(dbPath);
+            }
         }
         const { db } = openSqliteDatabase(dbPath, undefined, { readOnly });
         try {
@@ -223,6 +254,8 @@ export class AntigravityStore {
                 db.exec("PRAGMA journal_mode = WAL;");
                 db.exec("PRAGMA synchronous = NORMAL;");
                 db.exec(SCHEMA_SQL);
+                // Tighten newly created WAL/SHM sidecar files after WAL init.
+                tightenSqlitePermissions(dbPath);
                 // Idempotent schema migration for existing DBs (C-3).
                 const cols = db.prepare("PRAGMA table_info(agy_conversation)").all() as Array<{ name?: string }>;
                 const colNames = new Set(cols.map((c) => c.name));

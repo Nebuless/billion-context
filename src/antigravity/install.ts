@@ -178,48 +178,34 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
     const pluginDir = resolveAgyPluginInstallDir(env);
     const configPath = resolveGeminiConfigFile(env);
 
-    // Validate config.json BEFORE writing plugin files so malformed user
+    // Validate config.json BEFORE writing any plugin files so malformed user
     // config aborts cleanly without leaving partial state (M-2).
     readGeminiConfigStrict(configPath);
 
-    const manifest = generateAntigravityPluginBundle({
-        targetDir: pluginDir,
-        packageRoot: opts.packageRoot,
-        nodeExecPath: opts.nodeExecPath,
-    });
+    // Stage the new bundle in a sibling temp directory under the plugins root,
+    // validate the staged bundle BEFORE replacing the live pluginDir, and only
+    // swap + update config.json once validation succeeds. This guarantees that
+    // a rejected bundle never clobbers an already-enabled live installation
+    // and never leaves a freshly failed bundle enabled in config.json.
+    const pluginsParentDir = path.dirname(pluginDir);
+    fs.mkdirSync(pluginsParentDir, { recursive: true });
+    const stagingDir = fs.mkdtempSync(path.join(pluginsParentDir, ".billion-context-staging-"));
 
-    // Validate the generated bundle BEFORE enabling it in config.json so a
-    // failed `agy plugin validate --strict` never leaves a rejected bundle
-    // enabled in Antigravity's config.
-    let validated = false;
-    let validationOutput: string | undefined;
-    if (!opts.skipValidate) {
-        const validator = opts.validatePlugin;
-        if (validator) {
-            try {
-                validationOutput = validator(pluginDir).trim();
-                validated = true;
-            } catch (err) {
-                const detail = err instanceof Error ? err.message : String(err);
-                return {
-                    ok: false,
-                    pluginDir,
-                    configPath,
-                    version: manifest.version,
-                    validated: false,
-                    validationOutput: detail,
-                    message: `Plugin bundle written to ${pluginDir}, but 'agy plugin validate --strict' failed (plugin was not enabled in ${configPath}): ${detail}`,
-                };
-            }
-        } else {
-            const agyBin = findAgyBinary(env);
-            if (agyBin) {
+    try {
+        const manifest = generateAntigravityPluginBundle({
+            targetDir: stagingDir,
+            installDir: pluginDir,
+            packageRoot: opts.packageRoot,
+            nodeExecPath: opts.nodeExecPath,
+        });
+
+        let validated = false;
+        let validationOutput: string | undefined;
+        if (!opts.skipValidate) {
+            const validator = opts.validatePlugin;
+            if (validator) {
                 try {
-                    validationOutput = execFileSync(agyBin, ["plugin", "validate", "--strict", pluginDir], {
-                        encoding: "utf8",
-                        timeout: 10_000,
-                        env,
-                    }).trim();
+                    validationOutput = validator(stagingDir).trim();
                     validated = true;
                 } catch (err) {
                     const detail = err instanceof Error ? err.message : String(err);
@@ -230,27 +216,84 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
                         version: manifest.version,
                         validated: false,
                         validationOutput: detail,
-                        message: `Plugin bundle written to ${pluginDir}, but 'agy plugin validate --strict' failed (plugin was not enabled in ${configPath}): ${detail}`,
+                        message: `Staged Antigravity plugin bundle failed validation (live ${pluginDir} and ${configPath} were left unchanged): ${detail}`,
                     };
+                }
+            } else {
+                const agyBin = findAgyBinary(env);
+                if (agyBin) {
+                    try {
+                        validationOutput = execFileSync(agyBin, ["plugin", "validate", "--strict", stagingDir], {
+                            encoding: "utf8",
+                            timeout: 10_000,
+                            env,
+                        }).trim();
+                        validated = true;
+                    } catch (err) {
+                        const detail = err instanceof Error ? err.message : String(err);
+                        return {
+                            ok: false,
+                            pluginDir,
+                            configPath,
+                            version: manifest.version,
+                            validated: false,
+                            validationOutput: detail,
+                            message: `Staged Antigravity plugin bundle failed 'agy plugin validate --strict' (live ${pluginDir} and ${configPath} were left unchanged): ${detail}`,
+                        };
+                    }
                 }
             }
         }
+
+        // Atomically promote stagingDir -> pluginDir (preserving rollback if live exists).
+        let backupDir: string | null = null;
+        if (fs.existsSync(pluginDir)) {
+            backupDir = `${pluginDir}.old.${process.pid}.${Date.now()}`;
+            fs.renameSync(pluginDir, backupDir);
+        }
+        try {
+            fs.renameSync(stagingDir, pluginDir);
+        } catch (err) {
+            if (backupDir && fs.existsSync(backupDir) && !fs.existsSync(pluginDir)) {
+                try {
+                    fs.renameSync(backupDir, pluginDir);
+                } catch {
+                    // Best-effort rollback; surface original error below.
+                }
+            }
+            throw err;
+        }
+        if (backupDir) {
+            try {
+                fs.rmSync(backupDir, { recursive: true, force: true });
+            } catch {
+                // Non-fatal cleanup of old backup.
+            }
+        }
+
+        const enabledAfter = enablePluginInGeminiConfig(configPath, opts.preserveEnabled === true);
+
+        return {
+            ok: true,
+            pluginDir,
+            configPath,
+            version: manifest.version,
+            validated,
+            validationOutput,
+            message:
+                `Installed Antigravity native plugin v${manifest.version} at ${pluginDir}` +
+                (validated ? " (validated with agy plugin validate --strict)" : "") +
+                (enabledAfter ? ` and enabled in ${configPath}.` : ` (preserved disabled state in ${configPath}).`),
+        };
+    } finally {
+        if (fs.existsSync(stagingDir)) {
+            try {
+                fs.rmSync(stagingDir, { recursive: true, force: true });
+            } catch {
+                // Best-effort cleanup of staging directory.
+            }
+        }
     }
-
-    const enabledAfter = enablePluginInGeminiConfig(configPath, opts.preserveEnabled === true);
-
-    return {
-        ok: true,
-        pluginDir,
-        configPath,
-        version: manifest.version,
-        validated,
-        validationOutput,
-        message:
-            `Installed Antigravity native plugin v${manifest.version} at ${pluginDir}` +
-            (validated ? " (validated with agy plugin validate --strict)" : "") +
-            (enabledAfter ? ` and enabled in ${configPath}.` : ` (preserved disabled state in ${configPath}).`),
-    };
 }
 
 export function removeAntigravityPlugin(opts: { env?: NodeJS.ProcessEnv } = {}): {

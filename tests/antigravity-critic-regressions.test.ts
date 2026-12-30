@@ -1762,14 +1762,14 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
         }
     });
 
-    it("Codex P2: installAntigravityPlugin validates bundle before enabling in config.json", () => {
+    it("Codex P2: installAntigravityPlugin validates staged bundle before replacing live dir or enabling config", () => {
         const dir = tmpDir("bili-agy-install-validate-");
         try {
             const fakeHome = path.join(dir, "home");
             fs.mkdirSync(fakeHome, { recursive: true });
             const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
 
-            // Fresh install with failing validation must NOT enable plugin or create config.json
+            // Fresh install with failing validation must NOT create live pluginDir or config.json
             const failed = installAntigravityPlugin({
                 env,
                 validatePlugin: () => {
@@ -1778,17 +1778,91 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             });
             assert.equal(failed.ok, false);
             assert.equal(failed.validated, false);
+            assert.equal(fs.existsSync(failed.pluginDir), false);
             assert.equal(fs.existsSync(failed.configPath), false);
             assert.equal(inspectAntigravityPluginStatus({ env }).enabledInConfig, false);
 
-            // Subsequent install with passing validation enables plugin in config.json
+            // Subsequent install with passing validation promotes staged bundle to live pluginDir
+            // and renders guidance pointing to the live pluginDir (never the staging path).
+            let validatedStagingDir = "";
             const ok = installAntigravityPlugin({
                 env,
-                validatePlugin: () => "valid",
+                validatePlugin: (stagingDir) => {
+                    validatedStagingDir = stagingDir;
+                    assert.notEqual(stagingDir, failed.pluginDir);
+                    return "valid";
+                },
             });
             assert.equal(ok.ok, true);
             assert.equal(ok.validated, true);
+            assert.equal(fs.existsSync(validatedStagingDir), false, "staging dir cleaned up after promotion");
             assert.equal(inspectAntigravityPluginStatus({ env }).enabledInConfig, true);
+            const agentsMd = fs.readFileSync(path.join(ok.pluginDir, "rules", "AGENTS.md"), "utf8");
+            assert.ok(
+                agentsMd.includes(ok.pluginDir.replace(/\\/g, "/")) || agentsMd.includes(ok.pluginDir),
+                "rendered guidance references live pluginDir, not stagingDir",
+            );
+            assert.equal(agentsMd.includes(".billion-context-staging-"), false);
+
+            // Re-install over an ALREADY-ENABLED live bundle when validation fails must preserve
+            // the live bundle files completely intact and clean up staging dir.
+            const liveSentinelPath = path.join(ok.pluginDir, "LIVE_SENTINEL.txt");
+            fs.writeFileSync(liveSentinelPath, "keep-me-intact", "utf8");
+            const failedUpgrade = installAntigravityPlugin({
+                env,
+                validatePlugin: () => {
+                    throw new Error("rejected new bundle");
+                },
+            });
+            assert.equal(failedUpgrade.ok, false);
+            assert.equal(fs.readFileSync(liveSentinelPath, "utf8"), "keep-me-intact");
+            const pluginsRootEntries = fs.readdirSync(path.dirname(ok.pluginDir));
+            assert.equal(
+                pluginsRootEntries.some((e) => e.startsWith(".billion-context-staging-")),
+                false,
+                "no leftover staging dirs on failure",
+            );
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: AntigravityStore enforces private 0700 dir and 0600 SQLite permissions on Unix", () => {
+        if (process.platform === "win32") return;
+        const dir = tmpDir("bili-agy-perms-");
+        try {
+            const storeDir = path.join(dir, "antigravity-store");
+            const dbPath = path.join(storeDir, "antigravity.db");
+
+            // Fresh creation must set 0700 on dir and 0600 on db/wal/shm
+            const store = AntigravityStore.open(dbPath);
+            try {
+                store.ensureConversation({
+                    conversationId: "perm-conv-1",
+                    rootConversationId: "perm-conv-1",
+                });
+                assert.equal(fs.statSync(storeDir).mode & 0o777, 0o700);
+                assert.equal(fs.statSync(dbPath).mode & 0o777, 0o600);
+                if (fs.existsSync(`${dbPath}-wal`)) {
+                    assert.equal(fs.statSync(`${dbPath}-wal`).mode & 0o777, 0o600);
+                }
+                if (fs.existsSync(`${dbPath}-shm`)) {
+                    assert.equal(fs.statSync(`${dbPath}-shm`).mode & 0o777, 0o600);
+                }
+            } finally {
+                store.close();
+            }
+
+            // Pre-existing loose permissions (0755 / 0644) must be tightened on next open
+            fs.chmodSync(storeDir, 0o755);
+            fs.chmodSync(dbPath, 0o644);
+            const store2 = AntigravityStore.open(dbPath);
+            try {
+                assert.equal(fs.statSync(storeDir).mode & 0o777, 0o700);
+                assert.equal(fs.statSync(dbPath).mode & 0o777, 0o600);
+            } finally {
+                store2.close();
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

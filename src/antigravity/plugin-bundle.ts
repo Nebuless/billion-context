@@ -14,8 +14,10 @@ import { formatHandoffShellCommand } from "./nudge.js";
 import { resolveBiliPackageRoot, resolveBiliPackageVersion } from "./paths.js";
 
 interface PluginBundleOptions {
-    /** Destination directory for the generated plugin (e.g. ~/.gemini/config/plugins/billion-context). */
+    /** Destination directory for the generated plugin (e.g. ~/.gemini/config/plugins/billion-context or a staging dir). */
     targetDir: string;
+    /** Final live plugin directory embedded in rendered guidance assets (defaults to `targetDir`). */
+    installDir?: string;
     /** Override package root (defaults to resolved billion-context root). */
     packageRoot?: string;
     /** Override Node binary path (defaults to process.execPath). */
@@ -73,6 +75,7 @@ export function generateAntigravityPluginBundle(opts: PluginBundleOptions): Plug
     const handoffEntryPath = path.join(packageRoot, "dist", "antigravity-handoff.js");
 
     const targetDir = path.resolve(opts.targetDir);
+    const installDir = path.resolve(opts.installDir ?? opts.targetDir);
     fs.mkdirSync(path.join(targetDir, "rules"), { recursive: true });
     fs.mkdirSync(path.join(targetDir, "skills", "bili-context"), { recursive: true });
     fs.mkdirSync(path.join(targetDir, "assets"), { recursive: true });
@@ -181,7 +184,7 @@ export function generateAntigravityPluginBundle(opts: PluginBundleOptions): Plug
     // Render the platform-safe rooted handoff command directly into rules and
     // skill docs so both POSIX and Windows agents can run manual handoffs
     // before receiving a PreInvocation advisory.
-    const resolvedHandoffCmd = formatHandoffShellCommand("threshold", { PLUGIN_ROOT: targetDir }, platform);
+    const resolvedHandoffCmd = formatHandoffShellCommand("threshold", { PLUGIN_ROOT: installDir }, platform);
     const renderGuidanceAsset = (srcRel: string, dstRel: string) => {
         const src = path.join(assetsDir, srcRel);
         const raw = fs.readFileSync(src, "utf8");

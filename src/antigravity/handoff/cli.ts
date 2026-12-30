@@ -70,11 +70,14 @@ function writeManualSeedFile(
     const dir = artifactDir && artifactDir.trim().length > 0
         ? artifactDir
         : path.join(dataDir, "handoffs");
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const safeConv = conversationId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "conv";
     const fileName = artifactDir ? `bili-handoff-g${generation}.md` : `bili-handoff-${safeConv}-g${generation}.md`;
     const filePath = path.join(dir, fileName);
-    fs.writeFileSync(filePath, seedText, "utf8");
+    fs.writeFileSync(filePath, seedText, { encoding: "utf8", mode: 0o600 });
+    if (process.platform !== "win32") {
+        try { fs.chmodSync(filePath, 0o600); } catch {}
+    }
     return filePath;
 }
 
