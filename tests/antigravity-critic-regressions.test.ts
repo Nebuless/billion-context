@@ -1761,4 +1761,36 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             fs.rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it("Codex P2: installAntigravityPlugin validates bundle before enabling in config.json", () => {
+        const dir = tmpDir("bili-agy-install-validate-");
+        try {
+            const fakeHome = path.join(dir, "home");
+            fs.mkdirSync(fakeHome, { recursive: true });
+            const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome };
+
+            // Fresh install with failing validation must NOT enable plugin or create config.json
+            const failed = installAntigravityPlugin({
+                env,
+                validatePlugin: () => {
+                    throw new Error("strict validation failed: bad schema");
+                },
+            });
+            assert.equal(failed.ok, false);
+            assert.equal(failed.validated, false);
+            assert.equal(fs.existsSync(failed.configPath), false);
+            assert.equal(inspectAntigravityPluginStatus({ env }).enabledInConfig, false);
+
+            // Subsequent install with passing validation enables plugin in config.json
+            const ok = installAntigravityPlugin({
+                env,
+                validatePlugin: () => "valid",
+            });
+            assert.equal(ok.ok, true);
+            assert.equal(ok.validated, true);
+            assert.equal(inspectAntigravityPluginStatus({ env }).enabledInConfig, true);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });

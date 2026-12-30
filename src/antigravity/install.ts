@@ -22,6 +22,8 @@ interface AntigravityInstallOptions {
     nodeExecPath?: string;
     /** Skip invoking `agy plugin validate --strict` (e.g. in unit tests without agy). */
     skipValidate?: boolean;
+    /** Optional validator override (defaults to `agy plugin validate --strict <pluginDir>`). */
+    validatePlugin?: (pluginDir: string) => string;
     /** Preserve an existing boolean `enabled` state in config.json (used by `bili plugin update`). */
     preserveEnabled?: boolean;
 }
@@ -154,14 +156,15 @@ function disableAndRemovePluginFromGeminiConfig(configPath: string): boolean {
     return true;
 }
 
-function findAgyBinary(): string | null {
+function findAgyBinary(env: NodeJS.ProcessEnv = process.env): string | null {
+    const home = env.HOME ?? env.USERPROFILE ?? "";
     const candidates = [
-        path.join(process.env.HOME ?? "", ".local", "bin", "agy"),
+        ...(home ? [path.join(home, ".local", "bin", "agy")] : []),
         "agy",
     ];
     for (const candidate of candidates) {
         try {
-            execFileSync(candidate, ["--version"], { stdio: "ignore", timeout: 3000 });
+            execFileSync(candidate, ["--version"], { stdio: "ignore", timeout: 3000, env });
             return candidate;
         } catch {
             // Try next.
@@ -185,18 +188,16 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
         nodeExecPath: opts.nodeExecPath,
     });
 
-    const enabledAfter = enablePluginInGeminiConfig(configPath, opts.preserveEnabled === true);
-
+    // Validate the generated bundle BEFORE enabling it in config.json so a
+    // failed `agy plugin validate --strict` never leaves a rejected bundle
+    // enabled in Antigravity's config.
     let validated = false;
     let validationOutput: string | undefined;
     if (!opts.skipValidate) {
-        const agyBin = findAgyBinary();
-        if (agyBin) {
+        const validator = opts.validatePlugin;
+        if (validator) {
             try {
-                validationOutput = execFileSync(agyBin, ["plugin", "validate", "--strict", pluginDir], {
-                    encoding: "utf8",
-                    timeout: 10_000,
-                }).trim();
+                validationOutput = validator(pluginDir).trim();
                 validated = true;
             } catch (err) {
                 const detail = err instanceof Error ? err.message : String(err);
@@ -207,11 +208,36 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
                     version: manifest.version,
                     validated: false,
                     validationOutput: detail,
-                    message: `Plugin bundle written to ${pluginDir}, but 'agy plugin validate --strict' failed: ${detail}`,
+                    message: `Plugin bundle written to ${pluginDir}, but 'agy plugin validate --strict' failed (plugin was not enabled in ${configPath}): ${detail}`,
                 };
+            }
+        } else {
+            const agyBin = findAgyBinary(env);
+            if (agyBin) {
+                try {
+                    validationOutput = execFileSync(agyBin, ["plugin", "validate", "--strict", pluginDir], {
+                        encoding: "utf8",
+                        timeout: 10_000,
+                        env,
+                    }).trim();
+                    validated = true;
+                } catch (err) {
+                    const detail = err instanceof Error ? err.message : String(err);
+                    return {
+                        ok: false,
+                        pluginDir,
+                        configPath,
+                        version: manifest.version,
+                        validated: false,
+                        validationOutput: detail,
+                        message: `Plugin bundle written to ${pluginDir}, but 'agy plugin validate --strict' failed (plugin was not enabled in ${configPath}): ${detail}`,
+                    };
+                }
             }
         }
     }
+
+    const enabledAfter = enablePluginInGeminiConfig(configPath, opts.preserveEnabled === true);
 
     return {
         ok: true,
