@@ -7,6 +7,7 @@ import { createGoogleAdapter, runCompressLoop } from "../src/loop/index.ts";
 import { createSession } from "../src/session.ts";
 import { stripRawStage } from "../src/marker/engine.ts";
 import { wrapV1ResponseJson, wrapV1SseFrame } from "../src/v1internal.ts";
+import { VALIDATORS } from "./wire-contract-fakes.ts";
 
 function sse(obj: unknown): string {
     return `data: ${JSON.stringify(obj)}\n\n`;
@@ -128,6 +129,7 @@ test("google compress loop (claude-opus-5-5-high): preserves thought:true on rou
     }
 
     assert.equal(capturedBodies.length, 1, "round 2 re-request fired once");
+    assert.deepEqual(VALIDATORS.google(capturedBodies[0], "claude-opus-5-5-high"), [], "round 2 body passes Google wire-contract validator (incl. WC-028)");
     const contents = capturedBodies[0]!.contents ?? [];
     assert.ok(contents.length >= 2, "round 2 body carries model turn and tool-result user turn");
 
@@ -224,6 +226,7 @@ test("google compress loop (claude-opus-5-5-high): failed decompress (Block b2 n
     }
 
     assert.equal(capturedBodies.length, 1, "failed block lookup re-requests so the model handles the tool error");
+    assert.deepEqual(VALIDATORS.google(capturedBodies[0], "claude-opus-5-5-high"), [], "failed decompress round 2 passes Google wire-contract validator (incl. WC-028)");
     const contents = capturedBodies[0]!.contents ?? [];
     const lastUser = contents[contents.length - 1]!;
     const lastModel = contents[contents.length - 2]!;
@@ -308,6 +311,7 @@ test("google compress loop: failed-only compress keeps functionCall/functionResp
     }
 
     assert.equal(capturedBodies.length, 1, "first-time failed compress on google wire re-requests even with visibilityMarkers=false");
+    assert.deepEqual(VALIDATORS.google(capturedBodies[0], "claude-opus-5-5-high"), [], "failed compress round 2 passes Google wire-contract validator (incl. WC-028)");
     const contents = capturedBodies[0]!.contents ?? [];
     const lastContent = contents[contents.length - 1]!;
     const prevContent = contents[contents.length - 2]!;
