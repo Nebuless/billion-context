@@ -11,6 +11,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { readAntigravityEnvConfig } from "./client-config.js";
+import { inspectAntigravityPluginStatus, type AntigravityPluginStatus } from "./antigravity/install.js";
 import { antigravitySupportsNoServer } from "./launcher.js";
 import { isPidAlive, listInstances, procMainScript } from "./instance.js";
 import { PLUGIN_AGENTS, UPDATE_CHANNEL, claudeDesktopPresent, detectOpencodeMajor, inspectLanePresence, inspectOpencodeClaudeAgent, isBiliClaudeBaseUrl, opencodeClaudeAgentBaseUrl, type PluginAgent } from "./plugin-install.js";
@@ -448,6 +449,7 @@ interface AntigravityDoctorReport {
         aliveCount: number;
         versionMismatches: Array<{ pid: number; port: number; version?: string }>;
     };
+    nativePlugin?: AntigravityPluginStatus;
     verdict: "ok" | "warn" | "error";
     findings: AntigravityDoctorFinding[];
 }
@@ -692,6 +694,9 @@ export async function runAntigravityDoctor(opts?: {
             : "ok";
 
     const rawBaseUrl = agyCfg.baseUrl ?? "https://daily-cloudcode-pa.googleapis.com";
+    const nativePlugin = inspectAntigravityPluginStatus({
+        env: { ...env, HOME: homeDir },
+    });
     return {
         binary: { command: binary, found, probeOk, ...(version ? { version } : {}), supportsNoServer },
         routing: {
@@ -703,6 +708,7 @@ export async function runAntigravityDoctor(opts?: {
         },
         tls: { caFiles },
         daemon: { runningVersion, aliveCount: alive.length, versionMismatches },
+        nativePlugin,
         verdict,
         findings,
     };
@@ -727,6 +733,10 @@ export function renderAntigravityDoctorReport(report: AntigravityDoctorReport): 
         }
     }
     lines.push(`  daemon:  cli=${report.daemon.runningVersion} alive=${report.daemon.aliveCount} mismatches=${report.daemon.versionMismatches.length}`);
+    if (report.nativePlugin) {
+        const np = report.nativePlugin;
+        lines.push(`  plugin:  installed=${np.installed ? `yes (v${np.installedVersion ?? "unknown"})` : "no"} enabled=${np.enabledInConfig ? "yes" : "no"} distReady=${np.distReady ? "yes" : "no"} dir=${np.pluginDir}`);
+    }
     for (const f of report.findings) {
         const tag = f.level === "error" ? "ERROR" : f.level === "warn" ? "WARN" : "OK";
         lines.push(`  [${tag}] ${f.code}: ${f.message}`);

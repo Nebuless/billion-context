@@ -56,7 +56,7 @@ When auditing host behavior (plugin APIs, tool-call-id exposure, compaction seam
 | mcode (MiniMax Code) | MITM (event hooks only, #1050) | closed: https://minimax.io |
 | amp (Amp CLI) | MITM (closed Go, #1049) | closed: https://ampcode.com |
 | kiro (AWS Kiro CLI) | MITM | closed (Rust shell + Node agent server) |
-| antigravity (Google) | launcher (closed Go; additive-only plugin surface, #2115) | closed (Google) |
+| antigravity (Google) | host-additive native plugin (`bili plugin install antigravity`) + launcher (`bili antigravity`, #2115) | closed (Google) |
 
 ## 2. Architecture
 
@@ -120,6 +120,10 @@ egress 平面文档收口（#7581 块生命周期/双时钟 + #7617 身份收拢
 ### #26 — dist 入口 chunk 化：共享模块图进 dist/chunks/、整包分发、引擎惰性保留（#8074 后续，owner 指令 2026-12-02） (Tier B)
 
 旧契约「每个入口一个自包含文件」让 undici/node-forge/kernel/launcher/store 等共享图在 20 个入口里各复制一份（dist 62MB，pi-native 6.95MB，冷启动 import ~0.8s #8074）。现改为：tsup `splitting: true`，共享代码落 `dist/chunks/bili-[hash].js`（静态相对 import，内容哈希命名）；`src/inline-engine.ts` 仍是**独立入口**且宿主入口只经 `src/agent/inline-engine-ref.ts` 的 opaque runtime specifier 惰性加载——spawn 模式永不解析引擎图（#8074 收益）；`registry-snapshot.json` 不再 JSON-import 内联（每入口 1MB 重复），改运行时读 `dist/registry-snapshot.json`（缺失降级，同 zod/jimp 纪律）。**新分发契约：每条车道必须整包分发**（npm install / src/update.ts 整 tarball 覆盖 / dsh profile bundle 整目录）——禁止单文件拷贝 dist 入口。零运行时依赖契约不变（KDD #1）。Gate：`check-dist-external.mjs`（不变）+ `check-dist-import-annotations.mjs`（相对 import()/require() 仅当**目标文件不存在**才失败——真实 chunk 引用放行，ENOENT 类仍拦截）+ `check-dist-thin-install.mjs`（scratch 整包安装 + 引擎/快照探针）。Full text: design-decisions.md #26。
+
+### #27 — Antigravity Host-Additive Native Plugin Mode (Zero-Proxy `acp-kernel` + Self-Managing Thread Handoff) (Tier B)
+
+Zero-proxy third lane alongside `pluginMode` and proxy mode for Antigravity's closed Go `language_server` (#2115): `bili plugin install antigravity` installs a validated native plugin (`hooks.json` without `PreToolUse`, eager stdio MCP `bili` with 5 tools, rules, skill, `bin/bili-agy-handoff`) sharing one canonical SQLite WAL DB (`~/.config/billion-context/antigravity/antigravity.db`; `$PLUGIN_DATA` explicitly ignored). `PostToolUse` offloads large non-protected outputs (`overwriteResult` + `o…` stubs); `PreInvocation` injects KDD #8 50K nudges and handoff advisories; `dist/antigravity-handoff.js` creates gen+1 continuation threads via SQLite CAS journal + detached `setsid` archiver on persistent LS surfaces (manual seed fallback on `agy acp`/headless). Stays dormant when `BILLION_CONTEXT_PROXY` / `BILI_LAUNCHER_LANE` / `/bili/` proxy markers are active. Full text: design-decisions.md #27.
 
 ### Install-Lane & Update-Ownership Contract (#1196)
 

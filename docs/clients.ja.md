@@ -122,7 +122,11 @@ gemini-cli アーキテクチャファミリーのための 4 つのランチャ
   - **自動コンパクション連携（`agy` v1.5.30+）**：未設定なら `AGY_CLI_AUTO_COMPACT_OVERRIDE=100%` を設定し、対話 CLI・`agy acp` ともに bili のロスレス折りたたみを優先させる。
   プロキシは**パスで**ワイヤを認識する：`:streamGenerateContent` / `:generateContent` / `:countTokens` 要求は Google ネイティブアダプタにルーティングされ `bili gemini` と同様に圧縮される（CloudCode `/v1internal:*` エンベロープは `src/v1internal.ts` で展開/再ラップ）。gRPC メソッドパス（`/google.internal.cloud.code.v1internal.CloudCode/*`）の場合は認識されずそのまま圧縮なしで中継される — グレースフルな退化で、確認次第レーンごとの `protocol` 宣言 (#1909) で修正可能。Google が環境フックを削除した場合のフォールバック：cert-MITM — language_server は `HTTPS_PROXY` と `AGY_CA_CERT` を尊重し証明書ピン留めをしないので、`daily-cloudcode-pa.googleapis.com`（Team/Enterprise では `aicode.googleapis.com` / `businessaicode.googleapis.com` も）を `"mitm".domains` に追加し、bili のルート CA を信頼する。デスクトップアプリと IDE エクステンションも同じ language_server チャネルを共有する；ランチャーは CLI 専用のため、デスクトップユーザーは `CLOUD_CODE_URL` を手動エクスポートするか MITM レシピを使える。
 
-4 つのいずれにもネイティブモードはない：どれもループ内ツール注入シームを公開しない（gemini-cli のエクステンションはカスタムコマンドにしか到達できない；フォークはその表面を継承；Antigravity はユーザープラグインシステムを同梱する — `plugins/<name>/` に `plugin.json`、`hooks.json`、`mcp_config.json`、`skills/`、JS サイドカー — がすべての表面は追加型のみ：ツール、プロンプト、UI、イベントコールバック。その中の何ものもモデル要求/応答ストリームをインターセプトしたり書き換えたりできず、それはクローズドな language_server の内部に完全に留まるため、ワイヤのみ統合が v1 の天井）。設計上ランチャーのみ。
+前 3 つ（`gemini` / `qwen` / `iflow`）にはネイティブモードはない（ループ内ツール注入シームがない）。**Antigravity** には**ゼロプロキシのネイティブプラグインモード**（`bili plugin install antigravity`）が追加された。`~/.gemini/config/plugins/billion-context/` に検証済みプラグイン（`PreToolUse` を含まないルート `hooks.json`、`compress` / `decompress` / `search_context` / `acp_status` / `bili_handoff` を eager で提供する stdio MCP サーバー `bili`、rules、skill、`bin/bili-agy-handoff`）をインストールする：
+- **ツール出力オフロード**：`PostToolUse` が閾値（デフォルト > 2000 トークン）を超える非保護ツール出力をローカル SQLite コンテンツストアへロスレス保存し、`overwriteResult` で `o…` ハンドル付きのコンパクトな先頭/末尾スタブへ置換する。完全な内容は `decompress({ ref: "o..." })`（または `toFile` 指定）で復元できる。
+- **インプロセス `acp-kernel` と世代横断リコール**：フックと MCP はローカル SQLite WAL ストア（`~/.config/billion-context/antigravity/antigravity.db`）を共有し、KDD #8 の 50K 成長ペースで圧縮ナッジを発行しつつ、継続世代をまたいだ検索・復元（`scope: "lineage"`、`g<n>:mNNNNN`）をサポートする。
+- **自動スレッドハンドオフ**：永続 Language Server（Desktop App または共有 `agy server`）上では、`bin/bili-agy-handoff` が予算付きシードでトップレベル継続会話を作成し、分離された archiver が子会話の `SessionStart` ACK を待ってから親をアーカイブする。一時サーフェス（`agy acp` 404 またはヘッドレス `-p`）では手動 markdown シード書き出しへフォールバックし、親はアーカイブしない。
+- **`bili antigravity` ランチャーとの共存**：`BILLION_CONTEXT_PROXY` / `BILI_LAUNCHER_LANE` または `/bili/` プロキシマーカーが検出された場合、ネイティブプラグインは休止状態になり二重管理を防ぐ。
 
 ## Pi（pi.dev コーディングエージェント）
 

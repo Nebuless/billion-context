@@ -50,6 +50,11 @@ import { clearOwnerLaneBackoff, fetchRegistryVersion } from "./update.js";
 import { restoreKimiBackup, unrouteKimi } from "./kimi/native.js";
 import { inspectZcodeRouting, resolveZcodeDataDir } from "./zcode/json-edit.js";
 import { restoreZcodeBackup, unrouteZcode } from "./zcode/native.js";
+import {
+    inspectAntigravityPluginStatus,
+    installAntigravityPlugin,
+    removeAntigravityPlugin,
+} from "./antigravity/install.js";
 
 /** Build a SessionStart hook command line that parses in every shell the
  *  supported agents run hooks through. Two Windows traps, both measured on
@@ -89,7 +94,7 @@ export function portableHookCommand(exe: string, args: string[] = []): string {
     return /\s/.test(head) ? [`& "${head}"`, ...tail].join(" ") : [head, ...tail].join(" ");
 }
 
-export const PLUGIN_AGENTS = ["pi", "omp", "claude", "codex", "opencode", "dsh", "kimi", "hermes", "zcode", "workbuddy"] as const;
+export const PLUGIN_AGENTS = ["pi", "omp", "claude", "codex", "opencode", "dsh", "kimi", "hermes", "zcode", "workbuddy", "antigravity"] as const;
 export type PluginAgent = (typeof PLUGIN_AGENTS)[number];
 
 export function selfPackageRoot(): string {
@@ -2598,6 +2603,23 @@ export function opencodeCacheCopyRoot(env: NodeJS.ProcessEnv = process.env): str
 }
 
 export function inspectLanePresence(agent: PluginAgent): LanePresence {
+    if (agent === "antigravity") {
+        const root = selfPackageRoot();
+        const st = inspectAntigravityPluginStatus({ packageRoot: root });
+        if (!st.installed) return laneAbsent();
+        const distTargets = [
+            path.join(root, "dist", "antigravity-hook.js"),
+            path.join(root, "dist", "antigravity-mcp.js"),
+            path.join(root, "dist", "antigravity-handoff.js"),
+        ];
+        return {
+            installed: true,
+            pointers: [st.pluginDir],
+            targets: [st.pluginDir, ...distTargets],
+            form: "local-path",
+            copyVersion: st.installedVersion ?? undefined,
+        };
+    }
     if (agent === "pi") {
         const root = selfPackageRoot();
         const list = piPackageStrings(readJson(piSettingsFile()).packages);
@@ -2847,6 +2869,25 @@ export function inspectLanePresence(agent: PluginAgent): LanePresence {
     return out;
 }
 
+function antigravityInstall(): string {
+    const res = installAntigravityPlugin({ packageRoot: selfPackageRoot() });
+    if (!res.ok) throw new Error(res.message);
+    return res.message;
+}
+
+function antigravityRemove(): string {
+    return removeAntigravityPlugin().message;
+}
+
+function antigravityStatus(): string {
+    const st = inspectAntigravityPluginStatus({ packageRoot: selfPackageRoot() });
+    if (st.configParseError) return `error: ${st.configParseError}`;
+    if (!st.installed) return "not installed";
+    if (!st.enabledInConfig) return `installed (disabled in ${st.configPath})`;
+    if (!st.distReady) return `installed (missing dist entries)`;
+    return st.outdated ? `installed (outdated: v${st.installedVersion} != v${st.currentVersion})` : "installed";
+}
+
 export function isPluginAgent(value: string): value is PluginAgent {
     return (PLUGIN_AGENTS as readonly string[]).includes(value);
 }
@@ -2862,11 +2903,11 @@ export function pluginInstall(agent: PluginAgent, opts: { withMcp?: boolean; spe
             );
         }
     }
-    return agent === "pi" ? piInstall(opts.spec) : agent === "omp" ? ompInstall() : agent === "claude" ? claudeInstall() : agent === "codex" ? codexInstall() : agent === "dsh" ? dshInstall(opts.spec) : agent === "kimi" ? kimiInstall() : agent === "hermes" ? hermesInstall() : agent === "zcode" ? zcodeInstall() : agent === "workbuddy" ? workbuddyInstall() : opencodeInstall(opts.withMcp === true, opts.spec);
+    return agent === "pi" ? piInstall(opts.spec) : agent === "omp" ? ompInstall() : agent === "claude" ? claudeInstall() : agent === "codex" ? codexInstall() : agent === "dsh" ? dshInstall(opts.spec) : agent === "kimi" ? kimiInstall() : agent === "hermes" ? hermesInstall() : agent === "zcode" ? zcodeInstall() : agent === "workbuddy" ? workbuddyInstall() : agent === "antigravity" ? antigravityInstall() : opencodeInstall(opts.withMcp === true, opts.spec);
 }
 
 export function pluginRemove(agent: PluginAgent): string {
-    return agent === "pi" ? piRemove() : agent === "omp" ? ompRemove() : agent === "claude" ? claudeRemove() : agent === "codex" ? codexRemove() : agent === "dsh" ? dshRemove() : agent === "kimi" ? kimiRemove() : agent === "hermes" ? hermesRemove() : agent === "zcode" ? zcodeRemove() : agent === "workbuddy" ? workbuddyRemove() : opencodeRemove();
+    return agent === "pi" ? piRemove() : agent === "omp" ? ompRemove() : agent === "claude" ? claudeRemove() : agent === "codex" ? codexRemove() : agent === "dsh" ? dshRemove() : agent === "kimi" ? kimiRemove() : agent === "hermes" ? hermesRemove() : agent === "zcode" ? zcodeRemove() : agent === "workbuddy" ? workbuddyRemove() : agent === "antigravity" ? antigravityRemove() : opencodeRemove();
 }
 
 /** #2155 uninstall guardrail (advisory half): `bili plugin remove <agent>`
@@ -2931,6 +2972,7 @@ export function pluginStatusAll(): PluginStatusRow[] {
         ["hermes", hermesStatus],
         ["zcode", zcodeStatus],
         ["workbuddy", workbuddyStatus],
+        ["antigravity", antigravityStatus],
     ];
     return checks.map(([agent, check]) => {
         let copyVersion: string | undefined;
@@ -2966,6 +3008,7 @@ export const UPDATE_CHANNEL: Record<PluginAgent, string> = {
     hermes: "the global bili install (sidecar points at its dist); `bili plugin update hermes` re-copies the plugin",
     zcode: "the global bili install (hook/MCP point at its dist)",
     workbuddy: "the resident bili proxy (pure config routing — no copy to update)",
+    antigravity: "the global bili install (native plugin hooks/MCP/handoff point at its dist); `bili plugin update antigravity` refreshes the plugin bundle",
 };
 
 /** Render `bili plugin list` as an aligned table with a version column (#2325).
@@ -3045,6 +3088,16 @@ export async function pluginUpdate(agents: readonly PluginAgent[] | undefined, o
 }
 
 async function updateLane(agent: PluginAgent, opts: PluginUpdateOpts, log: (level: "info" | "warn", msg: string) => void): Promise<string[]> {
+    if (agent === "antigravity") {
+        const st = inspectAntigravityPluginStatus({ packageRoot: selfPackageRoot() });
+        if (!st.installed) return ["antigravity: not installed — nothing to update"];
+        const res = installAntigravityPlugin({
+            packageRoot: selfPackageRoot(),
+            skipValidate: true,
+            preserveEnabled: true,
+        });
+        return [`antigravity: refreshed native plugin at ${res.pluginDir} (v${res.version}) — restart Antigravity to pick up changes`];
+    }
     if (agent === "pi") {
         const list = piPackageStrings(readJson(piSettingsFile()).packages);
         const root = selfPackageRoot();

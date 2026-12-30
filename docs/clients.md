@@ -721,14 +721,31 @@ the four have a base-URL env hook; one doesn't:
   language_server channel; the launcher drives the CLI specifically — desktop
   users can export `CLOUD_CODE_URL` manually or use the MITM recipe.
 
-None of the four has a native mode: none exposes an in-loop tool injection
-seam (gemini-cli extensions reach custom commands only; the forks inherit
-that surface; Antigravity ships a user-plugin system — `plugins/<name>/`
-with `plugin.json`, `hooks.json`, `mcp_config.json`, `skills/`, JS sidecars —
-but every surface is additive only: tools, prompts, UI, event callbacks.
-Nothing in it can intercept or rewrite the model request/response stream,
-which stays entirely inside the closed language_server, so wire-only
-integration is the ceiling for v1). Launcher-only by design.
+None of the first three (`gemini`, `qwen`, `iflow`) has a native mode: none
+exposes an in-loop tool injection seam. **Antigravity** now also ships a
+**zero-proxy native plugin mode** (`bili plugin install antigravity`), which
+installs a validated Antigravity plugin into
+`~/.gemini/config/plugins/billion-context/` (root `hooks.json` without
+`PreToolUse`, eager stdio MCP server `bili` with `compress` / `decompress` /
+`search_context` / `acp_status` / `bili_handoff`, rules, skill, and
+`bin/bili-agy-handoff`):
+- **Tool-output offloading**: `PostToolUse` offloads large non-protected tool
+  outputs (> 2000 tokens by default) losslessly into the local SQLite content
+  store and replaces them via `overwriteResult` with compact head/tail stubs
+  (`o…` handles) recallable via `decompress({ ref: "o..." })` (or with `toFile`).
+- **In-process `acp-kernel` + lineage recall**: Hooks and MCP share a local
+  SQLite WAL store to track transcript growth (KDD #8 50K nudge cadence),
+  store compressed block summaries, and recall blocks/offloads across
+  continuation generations (`scope: "lineage"`, `g<n>:mNNNNN`).
+- **Self-managing thread handoff**: On persistent Language Server surfaces
+  (Desktop App or shared `agy server`), `bin/bili-agy-handoff` creates a
+  top-level continuation conversation with a budgeted seed, waits for the
+  child's `SessionStart` ACK in a detached archiver, and archives the parent.
+  On ephemeral surfaces (`agy acp` 404 or headless `-p`), it falls back to
+  writing a manual markdown seed without archiving the parent.
+- **Coexistence with `bili antigravity`**: When launched through the proxy
+  launcher (`BILLION_CONTEXT_PROXY` set), the native plugin stays dormant so
+  the two lanes never conflict.
 
 ## Pi (pi.dev coding agent)
 

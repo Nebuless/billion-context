@@ -4,7 +4,7 @@
 // commit it was built from. Display-only: --version banner, /acp panel host
 // line, web UI, /__bili/health and /__bili/overview. Never fails the build.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -64,5 +64,11 @@ if (existsSync(snapshotSrc)) {
     copyFileSync(snapshotSrc, resolve(distDir, "registry-snapshot.json"));
 } else {
     console.warn("build-info: WARN src/registry-snapshot.json missing — registry will run without its bundled offline snapshot");
+}
+// Ship static Antigravity native plugin assets (rules, skill, logo) inside dist/
+// so global and thin npm installs can materialize ~/.gemini/config/plugins/billion-context/.
+const agyAssetsSrc = resolve(root, "assets", "antigravity-plugin");
+if (existsSync(agyAssetsSrc)) {
+    cpSync(agyAssetsSrc, resolve(distDir, "antigravity-plugin"), { recursive: true });
 }
 console.log(`build-info: commit=${info.commit}`);

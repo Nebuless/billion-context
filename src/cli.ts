@@ -670,11 +670,12 @@ export function parseArgs(argv: string[]): Parsed {
             command = "mcp";
         } else if (cmd === "plugin") {
             command = "plugin";
-            const action = positional[1];
+            const rawAction = positional[1];
+            const action = rawAction === "uninstall" ? "remove" : rawAction === "status" ? "list" : rawAction;
             if (action === "install" || action === "remove" || action === "update" || action === "list") {
                 pluginAction = action;
             } else {
-                console.error(`bili plugin: unknown action "${action ?? ""}" (try "bili plugin install|remove|update|list <agent>")`);
+                console.error(`bili plugin: unknown action "${rawAction ?? ""}" (try "bili plugin install|remove|uninstall|update|list|status <agent>")`);
                 process.exit(2);
             }
             const agent = positional[2];
@@ -878,7 +879,9 @@ export async function main(): Promise<void> {
         // proxy-origin discovery file would silently win over the flag.
         if (overrides.BILI_MCP_PROXY !== undefined) process.env.BILI_MCP_PROXY = overrides.BILI_MCP_PROXY;
         if (pluginAction === "list") {
-            process.stdout.write(renderPluginList(pluginStatusAll()));
+            const rows = pluginStatusAll();
+            const filtered = pluginAgent ? rows.filter((r) => r.agent === pluginAgent) : rows;
+            process.stdout.write(renderPluginList(filtered));
             return;
         }
         if (pluginAction === "update") {

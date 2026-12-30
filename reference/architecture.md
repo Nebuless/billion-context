@@ -282,6 +282,25 @@ billion-context/
 │   │   ├── json-edit.ts          #   Provider config JSON managed edit
 │   │   ├── mcp-entry.ts          #   Idle/degraded entry candidate proxies (#1892)
 │   │   └── native.ts             #   Routing scope/exemptions policy (#1622)
+│   ├── antigravity/              # Antigravity zero-proxy native plugin lane
+│   │   ├── config.ts             #   Env/file/default config loader & absolute/window-relative handoff thresholds
+│   │   ├── engine.ts             #   In-process acp-kernel bridge (createCore/processTurn/compress/decompress/search/status)
+│   │   ├── hook-entry.ts         #   dist/antigravity-hook.js CLI entry (SessionStart/PreInvocation/PostToolUse/Stop, fail-open)
+│   │   ├── install.ts            #   Single-writer installer/uninstaller/status for ~/.gemini/config/plugins/billion-context
+│   │   ├── mcp-entry.ts          #   dist/antigravity-mcp.js stdio MCP server (compress/decompress/search_context/acp_status/bili_handoff)
+│   │   ├── nudge.ts              #   PreInvocation KDD #8 50K nudge + debounce + handoff advisories & parent termination
+│   │   ├── offload.ts            #   PostToolUse large tool-output offloading to disk with deterministic head/tail stubs
+│   │   ├── paths.ts              #   Chunk-safe package root, data dir, SQLite path, proxy-lane dormancy & file logger
+│   │   ├── plugin-bundle.ts      #   Generates validated Antigravity plugin bundle (plugin.json/hooks.json/mcp_config.json/bin)
+│   │   ├── store.ts              #   SQLite WAL store (lineage, conversation, kernel_state, content, offload, handoff_journal, cursor)
+│   │   ├── transcript.ts         #   Incremental byte-offset transcript_full.jsonl reader, RUNNING skip, positional tool pairing
+│   │   ├── types.ts              #   Hook protojson schemas, MCP _meta constants, handoff state & store record types
+│   │   └── handoff/              #   Self-managing thread handoff (ConversationService + detached archiver)
+│   │       ├── archiver.ts       #     Detached setsid archiver polling child SessionStart ACK before archiving parent
+│   │       ├── cli.ts            #     dist/antigravity-handoff.js entry (Create/Verify/Spawn archiver, model fallback, manual seed)
+│   │       ├── conversation-service.ts # Connect JSON client for ConversationService (env-only credentials, 404 detection)
+│   │       ├── journal.ts        #     CAS slot + 5-min lease, idempotent bili:hid tag recovery, D8 surface persistence policy
+│   │       └── seed.ts           #     Budgeted continuation seed renderer (open objectives, block summaries, tail digest, marker)
 │   ├── agent-providers.ts        # In-memory agent-registry provider recipes; file recipes win (#2336)
 │   ├── announcements.ts          # Notice surface registry: record schema + gates shared by builtin/remote/local (#5548)
 │   ├── anon-provenance.ts        # First-writer producer provenance for anonymous pfa-* sessions (#2879)

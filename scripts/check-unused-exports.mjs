@@ -41,6 +41,9 @@ const ENTRY_FILES = new Set([
     "src/zcode/mcp-entry.ts",
     "src/zcode/bootstrap-hook.ts",
     "src/agent/dsh-native-client.ts",
+    "src/antigravity/hook-entry.ts",
+    "src/antigravity/mcp-entry.ts",
+    "src/antigravity/handoff/cli.ts",
 ]);
 
 // `--others --exclude-standard` pulls in NEW, not-yet-committed files too:

@@ -99,12 +99,11 @@
   桌面端与 IDE 扩展共用同一条 language_server 通道;启动器只驱动 CLI —— 桌面用户可
   手动导出 `CLOUD_CODE_URL`,或直接用上面的 MITM 配方。
 
-四者都没有 native 模式:均无环内工具注入接缝(gemini-cli 扩展只到自定义命令,
-fork 继承同一面;Antigravity 自带用户插件系统 —— `plugins/<name>/` 下的
-`plugin.json`、`hooks.json`、`mcp_config.json`、`skills/`、JS sidecar ——
-但每个面都只能追加:工具、提示词、UI、事件回调,没有任何一个能拦截或改写
-模型请求/响应流,那条流完全留在闭源 language_server 内部,所以 wire-only
-是 v1 的上限)。按设计保持 launcher-only。
+前三者（`gemini` / `qwen` / `iflow`）都没有 native 模式：均无环内工具注入接缝。**Antigravity** 现已提供**零代理原生插件模式**（`bili plugin install antigravity`），将通过 `agy plugin validate --strict` 校验的插件装入 `~/.gemini/config/plugins/billion-context/`（根目录 `hooks.json` 且不含 `PreToolUse`、eager stdio MCP 服务 `bili` 提供 `compress` / `decompress` / `search_context` / `acp_status` / `bili_handoff`、rules、skill 及 `bin/bili-agy-handoff`）：
+- **工具输出卸载**：`PostToolUse` 将超出阈值（默认 > 2000 tokens）的非受保护工具输出无损存入本地 SQLite 内容库，并通过 `overwriteResult` 替换为带 `o…` 句柄的紧凑头尾存根，可随时通过 `decompress({ ref: "o..." })`（或配合 `toFile`）召回。
+- **进程内 `acp-kernel` 与跨代召回**：Hook 与 MCP 共用本地 SQLite WAL 库（`~/.config/billion-context/antigravity/antigravity.db`）按 KDD #8 的 50K 增长节奏触发折叠提醒，并支持跨接力代次检索与还原（`scope: "lineage"`、`g<n>:mNNNNN`）。
+- **自动会话接力**：在持久化 Language Server（Desktop App 或共享 `agy server`）上，`bin/bili-agy-handoff` 创建带预算 seed 的顶层续接会话，由独立分离的 archiver 等待子会话 `SessionStart` ACK 后再归档父会话；在临时面（`agy acp` 404 或无头 `-p`）上自动退化为写出手动 markdown seed 且不归档父会话。
+- **与 `bili antigravity` 代理启动器共存**：检测到 `BILLION_CONTEXT_PROXY` / `BILI_LAUNCHER_LANE` 或 `/bili/` 代理标记时原生插件自动休眠，避免双通道冲突。
 
 ## Hermes（Nous Research）
 

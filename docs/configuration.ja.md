@@ -393,6 +393,7 @@
 
 | キー | 型 | デフォルト | 環境変数 | 説明 |
 |-----|------|---------|-----|-------------|
+| `BILI_DIAGNOSTICS_DIR` | string | ~/.bili/diagnostics | — | `src/diagnostics.ts` が有界診断レコードを書き込むルートディレクトリを上書きする（デフォルト `~/.bili/diagnostics`）。 |
 | `BILI_DSH_AUTHORED_COMPACTION` | boolean | true (on, #3901 flip) | — | bili が dsh のコンパクト化要約呼び出しを拒否する (#3733) 代わりに、折り畳みスナップショットでローカルに ANSWER する: アイデンティティヘッダー + カーネルレンダリングされたブロック要約、ゼロエグレス; リプレイは #2432 リベースによって認識される。 |
 | `BILI_DSH_CONTEXT_TAB` | boolean | true | — | dsh.contextTab (#4237) の環境変数ティア: 0/false で DSH トップバーの「上下文」/「Context」タブを削除 (その他はすべて動作維持); その他の値はファイルティアを上書きして強制オン; 未設定 = ファイルティアが適用 (デフォルト true)。次のページ読み込み / dsh 再起動時に有効化。 |
 | `BILI_DSH_MAX_TESTED_VERSION` | string | 0.2.0-rc.2 (CI e2e anchor) | — | dsh ネイティブレーンのブートノート (#4545) 背後にある最新テスト済み @deepseek-ai/dsh ビルド: 実行中のクライアントビルドは、注入バンドルより上位の最も近い node_modules/@deepseek-ai/dsh/package.json から解決される; この上限より厳密に新しい場合、サポートが実装されるまでロールバックを推奨するブート時のノート (永続ログ記録 + バナー) が 1 回発行される。片方向のみ — 上限以下または等しいビルドは沈黙する (既知の旧ビルド破損モードには独自のオーバーレイラッチ検出器がある)。警告のみ — トラフィックをゲートまたはブロックしない。ビルドが検証されるにつれて上限を引き上げる; 空文字列はこのレーンでのチェックをオフにする。解決不能/解析不能なバージョンは沈黙に向けてオープンに失敗する。 |
@@ -468,6 +469,17 @@
 | `BILI_PLUGIN_BYPASS` | string | auto (unset = the inbound header decides) | — | x-bili-plugin-bypass パススルー判定のオペレーターオーバーライド（#6220）、リクエストごとに読み取り（再起動不要）。3 状態：未設定（または auto）= 現状 — 受信ヘッダーがリクエストごとに判定（legacy opencode-acp セッションはバイパス、その他はフルパイプライン）；1/on/true = 強制バイパス — すべての受信リクエストをそのまま転送（ツール注入なし、nudge なし、セッションバインドなし）；0/off/false = 常にバイパスしない — 受信 x-bili-plugin-bypass ヘッダーをすべて無視し、legacy opencode-acp セッションもフルパイプラインを通過。識別できない値は auto（= 現状）として扱われます。#6220 の owner 承認デザインにより環境変数のみ（ヘッダーはホストがスタンプするワイヤー契約であり、オーバーライドはプロセス単位のオペレーター姿勢であり、ルート単位の設定フィールドではない）。 |
 | `BILI_SESSION_CONTENT_STORE_PIN` | 1/true | unset (fold after save) | — | 各セッションの CCR コンテンツストア（{byRef}/{byHash} の原文）を、保存完了後に折りたたむ代わりにメモリにレジデントのまま保持します（#4788 フェーズ 2、ディスカッション #3916-E）。ストアは初回アクセス時に統一 ccr ミラーまたは .content-store.json サイドカーから再マテリアライズされます。未設定、0/false、その他の値 = 折りたたみ（デフォルト）。設計上、環境変数のみ。 |
 | `BILI_REGISTRY_SNAPSHOT` | string | shipped dist/registry-snapshot.json | — | バンドル済みモデルレジストリスナップショットのファイルパスのオーバーライド（#8131/KDD#26 以降、スナップショットは起動時にディスクから読み込み、エントリー bundle へのインライン展開は廃止）。未設定時: 読み込む側のエントリーの深さに応じて dist/registry-snapshot.json（dist/agent/* エントリは 1 階層上）を解決。ファイル欠落/読み込み不能時は空のスナップショットにデグレード（zod/jimp と同じ規律）— ライブレジストリソースは引き続き有効。 |
+| `BILI_AGY_DATA_DIR` | string | $XDG_CONFIG_HOME/billion-context/antigravity or ~/.config/billion-context/antigravity | — | hooks、MCP サーバー、`bili-agy-handoff` 間で共有される Antigravity ネイティブプラグインの状態ディレクトリ（`antigravity.db`、`config.json`、プラグインログを保持；KDD #27）を上書きする。 |
+| `BILI_AGY_OFFLOAD_MIN_TOKENS` | integer | 2000 | — | Antigravity ネイティブプラグインの `PostToolUse` がツール出力を SQLite `agy_content` にオフロードする最小推定トークン閾値（プラグイン `config.json` の `offload.minTokens` を上書き）。 |
+| `BILI_AGY_OFFLOAD_HEAD_LINES` | integer | 40 | — | Antigravity ネイティブプラグインのオフロードスタブに先頭からそのまま残す行数（`offload.headLines` を上書き）。 |
+| `BILI_AGY_OFFLOAD_TAIL_LINES` | integer | 20 | — | Antigravity ネイティブプラグインのオフロードスタブに末尾からそのまま残す行数（`offload.tailLines` を上書き）。 |
+| `BILI_AGY_HANDOFF_MODE` | auto\|manual\|off\|auto-headless | auto | — | Antigravity ネイティブプラグインの世代ハンドオフモード：`auto`（永続 LS で自動ハンドオフ）、`manual`（シードファイル出力のみ）、`off`、または `auto-headless`（ヘッドレスモードでも自動ハンドオフを許可）。 |
+| `BILI_AGY_HANDOFF_PREPARE` | integer | 180000 | — | Antigravity ネイティブプラグインが世代ハンドオフの準備に入るトークン閾値（コンテキストウィンドウの 40% で上限）。 |
+| `BILI_AGY_HANDOFF_TRIGGER` | integer | 240000 | — | Antigravity ネイティブプラグインが世代ハンドオフを発動するトークン閾値（コンテキストウィンドウの 60% で上限）。 |
+| `BILI_AGY_HANDOFF_EMERGENCY` | integer | 300000 | — | Antigravity ネイティブプラグインの緊急ハンドオフトークン閾値（コンテキストウィンドウの 80% で上限）。 |
+| `BILI_AGY_HANDOFF_ACK_TIMEOUT_MS` | integer | 60000 | — | Antigravity のバックグラウンドアーカイバが子会話の `SessionStart` ACK を待つ最大時間（ミリ秒）。タイムアウト時は親会話をアーカイブせず安全終了する。 |
+| `BILI_AGY_HANDOFF_SEED_BUDGET_TOKENS` | integer | 16000 | — | `bili-agy-handoff` が生成する世代ハンドオフシードプロンプトのトークン予算。 |
+| `BILI_AGY_NUDGE_GROWTH_TOKENS` | integer | 50000 (kernel default) | — | Antigravity ネイティブプラグインの圧縮ナッジ成長間隔（トークン）を上書きする（デフォルトはカーネルの 50K 契約）。 |
 
 <!-- /bili:gen -->
 
