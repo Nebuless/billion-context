@@ -13,7 +13,9 @@ import {
     executeDecompressTool,
     syncConversationSession,
 } from "../src/antigravity/engine.js";
+import { runArchiver } from "../src/antigravity/handoff/archiver.js";
 import { executeHandoff } from "../src/antigravity/handoff/cli.js";
+import { handleSessionStart } from "../src/antigravity/hook-entry.js";
 import { ConversationServiceClient, ConversationServiceError } from "../src/antigravity/handoff/conversation-service.js";
 import { acquireOrRecoverHandoff } from "../src/antigravity/handoff/journal.js";
 import { renderHandoffSeed } from "../src/antigravity/handoff/seed.js";
@@ -1096,9 +1098,171 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
                 );
                 assert.ok(rendered.seedText.includes("bili-handoff:hid-oversized-budget"));
                 assert.ok(rendered.seedText.includes("truncated; use decompress"));
+
+                // Tiny budget (e.g., 1 token): even fixed header/footer must respect the ceiling.
+                const tiny = renderHandoffSeed({
+                    store,
+                    session,
+                    handoffId: "hid-tiny-budget",
+                    budgetTokens: 1,
+                });
+                assert.ok(
+                    tiny.seedTokens <= 1,
+                    `Expected tiny seedTokens (${tiny.seedTokens}) <= 1`,
+                );
             } finally {
                 store.close();
             }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: recordChildAck rejects mismatched/replayed children and reconciles early ACKs", () => {
+        const dir = tmpDir("bili-agy-codex-p2-ack-");
+        try {
+            const store = AntigravityStore.open(path.join(dir, "antigravity.db"));
+            try {
+                const slot = store.acquireHandoffSlot({
+                    handoffId: "hid-ack-guard",
+                    lineageId: "lin-ack-guard",
+                    generation: 1,
+                    parentConversationId: "parent-1",
+                });
+                store.updateHandoffState(slot.record.handoffId, {
+                    state: "CHILD_VERIFIED",
+                    childConversationId: "real-child-1",
+                });
+
+                // Replayed marker from a different conversation must be rejected.
+                const spoofAck = store.recordChildAck("hid-ack-guard", "spoof-conv");
+                assert.equal(spoofAck, null);
+                const afterSpoof = store.getHandoffById("hid-ack-guard")!;
+                assert.equal(afterSpoof.childAckedAt, null);
+                assert.equal(afterSpoof.childConversationId, "real-child-1");
+
+                // SessionStart with replayed marker must not bind spoof-conv into lineage.
+                const hookOut = handleSessionStart(store, {
+                    conversationId: "spoof-conv",
+                    rootConversationId: "spoof-conv",
+                    lastUserInput: "bili-handoff:hid-ack-guard",
+                });
+                assert.equal(hookOut.injectSteps, undefined);
+                assert.notEqual(store.getConversation("spoof-conv")?.lineageId, "lin-ack-guard");
+
+                // Early ACK from spoof before CreateConversation returns must be cleared on reconciliation.
+                const slot2 = store.acquireHandoffSlot({
+                    handoffId: "hid-early-spoof",
+                    lineageId: "lin-early-spoof",
+                    generation: 1,
+                    parentConversationId: "parent-2",
+                });
+                assert.ok(store.recordChildAck(slot2.record.handoffId, "early-spoof"));
+                const reconciled = store.updateHandoffState(slot2.record.handoffId, {
+                    state: "CHILD_CREATED",
+                    childConversationId: "authoritative-child",
+                })!;
+                assert.equal(reconciled.childConversationId, "authoritative-child");
+                assert.equal(reconciled.childAckedAt, null);
+                assert.equal(reconciled.state, "CHILD_CREATED");
+
+                // Legitimate early ACK from authoritative child must survive CHILD_CREATED/CHILD_VERIFIED.
+                const slot3 = store.acquireHandoffSlot({
+                    handoffId: "hid-early-legit",
+                    lineageId: "lin-early-legit",
+                    generation: 1,
+                    parentConversationId: "parent-3",
+                });
+                assert.ok(store.recordChildAck(slot3.record.handoffId, "legit-child"));
+                const preserved = store.updateHandoffState(slot3.record.handoffId, {
+                    state: "CHILD_VERIFIED",
+                    childConversationId: "legit-child",
+                })!;
+                assert.equal(preserved.state, "CHILD_ACKED");
+                assert.ok(preserved.childAckedAt !== null);
+            } finally {
+                store.close();
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: runArchiver aborts without calling UpdateConversation if parent GetConversation fails", async () => {
+        const dir = tmpDir("bili-agy-codex-p2-archiver-tags-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            try {
+                const slot = store.acquireHandoffSlot({
+                    handoffId: "hid-tag-preserve",
+                    lineageId: "lin-tag-preserve",
+                    generation: 1,
+                    parentConversationId: "parent-tags-1",
+                });
+                store.updateHandoffState(slot.record.handoffId, {
+                    state: "CHILD_VERIFIED",
+                    childConversationId: "child-tags-1",
+                });
+                store.recordChildAck("hid-tag-preserve", "child-tags-1");
+            } finally {
+                store.close();
+            }
+
+            let updateCalls = 0;
+            let getCalls = 0;
+            const fakeFetch: typeof fetch = async (url) => {
+                const u = String(url);
+                if (u.endsWith("/GetConversation")) {
+                    getCalls += 1;
+                    return new Response(JSON.stringify({ code: "unavailable", message: "transient 503" }), { status: 503 });
+                }
+                if (u.endsWith("/UpdateConversation")) {
+                    updateCalls += 1;
+                    return new Response(JSON.stringify({ conversation: {} }), { status: 200 });
+                }
+                return new Response("{}", { status: 200 });
+            };
+            const client = new ConversationServiceClient({
+                address: "127.0.0.1:1",
+                csrfToken: "tok",
+                fetchImpl: fakeFetch,
+            });
+            const res = await runArchiver({
+                dbPath,
+                handoffId: "hid-tag-preserve",
+                parentConversationId: "parent-tags-1",
+                client,
+                ackTimeoutMs: 500,
+                pollIntervalMs: 10,
+            });
+            assert.equal(res.ok, false);
+            assert.equal(res.state, "FAILED_SAFE");
+            assert.equal(getCalls, 3);
+            assert.equal(updateCalls, 0);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: executeHandoff --dry-run writes no seed file in manual mode or when LS is unavailable", async () => {
+        const dir = tmpDir("bili-agy-codex-p2-dryrun-");
+        try {
+            const dataDir = path.join(dir, "data");
+            const res = await executeHandoff({
+                reason: "manual",
+                dryRun: true,
+                env: {
+                    BILI_AGY_DATA_DIR: dataDir,
+                    BILI_AGY_HANDOFF_MODE: "manual",
+                    ANTIGRAVITY_CONVERSATION_ID: "dryrun-conv",
+                    ANTIGRAVITY_ROOT_CONVERSATION_ID: "dryrun-conv",
+                },
+            });
+            assert.equal(res.ok, true);
+            assert.equal(res.mode, "manual");
+            assert.equal(res.manualSeedPath, undefined);
+            assert.equal(fs.existsSync(path.join(dataDir, "handoffs")), false);
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

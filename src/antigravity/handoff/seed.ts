@@ -19,6 +19,8 @@ interface RenderSeedInput {
     budgetTokens: number;
     cwd?: string;
     workspacePaths?: string[];
+    /** When false (e.g. --dry-run), renders without persisting to agy_content. Defaults to true. */
+    persistContent?: boolean;
 }
 
 interface RenderedSeed {
@@ -195,9 +197,31 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
             ? `\n## Recent Uncompressed Tail (${tailEntries.length} messages)\n${tailEntries.join("\n")}`
             : "";
 
-    const seedText = `${fixedText}${summariesSection}${tailSection}${footer}\n`;
-    const seedTokens = defaultCountTokens(seedText);
-    const seedContentHash = store.putContent(seedText, seedTokens);
+    let seedText = `${fixedText}${summariesSection}${tailSection}${footer}\n`;
+    let seedTokens = defaultCountTokens(seedText);
+    if (seedTokens > budgetTokens) {
+        // Fixed sections themselves exceeded a small budgetTokens: progressively
+        // shed optional fixed sections, then strictly cap to budgetTokens.
+        const candidates = [
+            `${header}${objectivesSection}${footer}\n`,
+            `${header}${footer}\n`,
+            `${header}\n`,
+            `bili-handoff:${handoffId}\n`,
+        ];
+        let matched: string | null = null;
+        for (const candidate of candidates) {
+            if (defaultCountTokens(candidate) <= budgetTokens) {
+                matched = candidate;
+                break;
+            }
+        }
+        seedText = matched ?? (fitTextToTokenBudget(`bili-handoff:${handoffId}\n`, budgetTokens, "") ?? "");
+        seedTokens = defaultCountTokens(seedText);
+    }
+    const seedContentHash =
+        input.persistContent === false
+            ? ""
+            : store.putContent(seedText, seedTokens);
 
     return { seedText, seedContentHash, seedTokens };
 }

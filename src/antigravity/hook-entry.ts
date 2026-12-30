@@ -45,7 +45,8 @@ export function handleSessionStart(
 
     if (handoffId) {
         const journal = store.getHandoffById(handoffId);
-        if (journal) {
+        const acked = journal ? store.recordChildAck(handoffId, conversationId) : null;
+        if (journal && acked) {
             const nextGen = journal.generation + 1;
             store.ensureConversation({
                 conversationId,
@@ -58,7 +59,6 @@ export function handleSessionStart(
                 model,
                 ...(model ? { contextWindow: estimateModelContextWindow(model) } : {}),
             });
-            store.recordChildAck(handoffId, conversationId);
             agyLog("info", `SessionStart bound child=${conversationId} to lineage=${journal.lineageId} gen=${nextGen} hid=${handoffId}`);
             return {
                 injectSteps: [

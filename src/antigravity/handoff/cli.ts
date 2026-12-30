@@ -202,6 +202,23 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             return { ok: true, mode: "off", message: `Handoff off (${policy.reason}).` };
         }
 
+        if (opts.dryRun) {
+            const preview = renderHandoffSeed({
+                store,
+                session,
+                handoffId: "dry-run",
+                budgetTokens: cfg.handoff.seedBudgetTokens,
+                cwd: opts.cwd ?? process.cwd(),
+                persistContent: false,
+            });
+            const resolvedMode = policy.policy === "manual" || !client ? "manual" : "auto";
+            return {
+                ok: true,
+                mode: resolvedMode,
+                message: `Dry-run OK (mode=${resolvedMode}, policy=${policy.reason}, seedTokens=${preview.seedTokens}).`,
+            };
+        }
+
         if (policy.policy === "manual" || !client) {
             const seed = renderHandoffSeed({
                 store,
@@ -220,21 +237,6 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
                     `Seed saved to: ${seedPath}\n` +
                     `To continue in a fresh conversation, start a new Antigravity conversation and paste/attach ${seedPath}, or run:\n` +
                     `  agy -p "$(cat '${seedPath}')"`,
-            };
-        }
-
-        if (opts.dryRun) {
-            const preview = renderHandoffSeed({
-                store,
-                session,
-                handoffId: "dry-run",
-                budgetTokens: cfg.handoff.seedBudgetTokens,
-                cwd: opts.cwd ?? process.cwd(),
-            });
-            return {
-                ok: true,
-                mode: "auto",
-                message: `Dry-run OK (policy=${policy.reason}, seedTokens=${preview.seedTokens}).`,
             };
         }
 

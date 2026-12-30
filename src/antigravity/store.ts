@@ -621,16 +621,39 @@ export class AntigravityStore {
         return this.db.transaction(() => {
             const cur = this.getHandoffById(handoffId);
             if (!cur) return null;
+            const nextChildId =
+                patch.childConversationId !== undefined ? patch.childConversationId : cur.childConversationId;
+            // Reconcile early ACKs against the authoritative created child ID:
+            // if a different conversation wrote an early ACK before CreateConversation
+            // returned, clear childAckedAt so the archiver waits for the real child.
+            const childMismatch =
+                patch.childConversationId !== undefined &&
+                patch.childConversationId !== null &&
+                cur.childConversationId !== null &&
+                cur.childConversationId !== patch.childConversationId;
+            const nextChildAckedAt = childMismatch
+                ? null
+                : patch.childAckedAt !== undefined
+                    ? patch.childAckedAt
+                    : cur.childAckedAt;
+            // Never regress an already-authenticated CHILD_ACKED/ARCHIVING/COMPLETE state
+            // back to CHILD_CREATED or CHILD_VERIFIED when the real child ACKed early.
+            const keepAdvancedState =
+                !childMismatch &&
+                (patch.state === "CHILD_CREATED" || patch.state === "CHILD_VERIFIED") &&
+                nextChildAckedAt !== null &&
+                (cur.state === "CHILD_ACKED" || cur.state === "ARCHIVING" || cur.state === "COMPLETE");
+            const nextState: HandoffState = keepAdvancedState ? cur.state : patch.state;
             this.db.prepare(
                 `UPDATE agy_handoff_journal
                  SET state = ?, child_conversation_id = ?, seed_content_hash = ?,
                      child_acked_at = ?, error_message = ?, lease_expires_at = ?, updated_at = ?
                  WHERE handoff_id = ?`,
             ).run(
-                patch.state,
-                patch.childConversationId !== undefined ? patch.childConversationId : cur.childConversationId,
+                nextState,
+                nextChildId,
                 patch.seedContentHash !== undefined ? patch.seedContentHash : cur.seedContentHash,
-                patch.childAckedAt !== undefined ? patch.childAckedAt : cur.childAckedAt,
+                nextChildAckedAt,
                 patch.errorMessage !== undefined ? patch.errorMessage : cur.errorMessage,
                 patch.leaseExpiresAt ?? cur.leaseExpiresAt,
                 Date.now(),
@@ -644,6 +667,11 @@ export class AntigravityStore {
         return this.db.transaction(() => {
             const cur = this.getHandoffById(handoffId);
             if (!cur) return null;
+            // Never let the parent or a mismatched/replayed conversation satisfy the ACK gate.
+            if (childConversationId === cur.parentConversationId) return null;
+            if (cur.childConversationId !== null && cur.childConversationId !== childConversationId) {
+                return null;
+            }
             const now = Date.now();
             const nextState: HandoffState =
                 cur.state === "COMPLETE" || cur.state === "ARCHIVING" ? cur.state : "CHILD_ACKED";

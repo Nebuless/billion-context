@@ -85,13 +85,31 @@ export async function runArchiver(opts: ArchiverOptions): Promise<ArchiverResult
 
         store.updateHandoffState(opts.handoffId, { state: "ARCHIVING" });
 
-        // 3. Merge existing parent tags with bili handoff tags and set archived: true.
-        let existingTags: string[] = [];
-        try {
-            const parentInfo = await opts.client.getConversation(opts.parentConversationId);
-            existingTags = extractConversationTags(parentInfo);
-        } catch {
-            // Proceed with just our tags if GetConversation fails transiently.
+        // 3. Read existing parent tags (with retry) before updating so we never
+        //    clobber user tags on a transient GetConversation failure.
+        let existingTags: string[] | null = null;
+        let lastReadErr: unknown = null;
+        const maxReadAttempts = 3;
+        for (let attempt = 0; attempt < maxReadAttempts; attempt++) {
+            try {
+                const parentInfo = await opts.client.getConversation(opts.parentConversationId);
+                existingTags = extractConversationTags(parentInfo);
+                break;
+            } catch (err) {
+                lastReadErr = err;
+                if (attempt + 1 < maxReadAttempts) {
+                    await sleep(Math.min(pollMs, 500));
+                }
+            }
+        }
+        if (existingTags === null) {
+            const msg = `Refusing to archive parent ${opts.parentConversationId}: failed to read existing tags (${lastReadErr instanceof Error ? lastReadErr.message : String(lastReadErr)})`;
+            store.updateHandoffState(opts.handoffId, {
+                state: "FAILED_SAFE",
+                errorMessage: msg,
+            });
+            agyLog("error", `[archiver] ${msg}`, opts.env);
+            return { ok: false, state: "FAILED_SAFE", message: msg };
         }
         const mergedTags = Array.from(
             new Set([

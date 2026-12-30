@@ -327,6 +327,7 @@ export function handleMcpRequest(
                         session,
                         handoffId: "dry-run-preview",
                         budgetTokens: cfg.handoff.seedBudgetTokens,
+                        persistContent: false,
                     });
                     lines.push("", "--- Dry-Run Seed Preview ---", preview.seedText);
                 }
