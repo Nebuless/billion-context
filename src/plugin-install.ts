@@ -2604,12 +2604,18 @@ export function opencodeCacheCopyRoot(env: NodeJS.ProcessEnv = process.env): str
 
 export function inspectLanePresence(agent: PluginAgent): LanePresence {
     if (agent === "antigravity") {
-        const st = inspectAntigravityPluginStatus({ packageRoot: selfPackageRoot() });
+        const root = selfPackageRoot();
+        const st = inspectAntigravityPluginStatus({ packageRoot: root });
         if (!st.installed) return laneAbsent();
+        const distTargets = [
+            path.join(root, "dist", "antigravity-hook.js"),
+            path.join(root, "dist", "antigravity-mcp.js"),
+            path.join(root, "dist", "antigravity-handoff.js"),
+        ];
         return {
             installed: true,
             pointers: [st.pluginDir],
-            targets: [st.pluginDir],
+            targets: [st.pluginDir, ...distTargets],
             form: "local-path",
             copyVersion: st.installedVersion ?? undefined,
         };
@@ -2875,6 +2881,7 @@ function antigravityRemove(): string {
 
 function antigravityStatus(): string {
     const st = inspectAntigravityPluginStatus({ packageRoot: selfPackageRoot() });
+    if (st.configParseError) return `error: ${st.configParseError}`;
     if (!st.installed) return "not installed";
     if (!st.enabledInConfig) return `installed (disabled in ${st.configPath})`;
     if (!st.distReady) return `installed (missing dist entries)`;
@@ -3001,7 +3008,7 @@ export const UPDATE_CHANNEL: Record<PluginAgent, string> = {
     hermes: "the global bili install (sidecar points at its dist); `bili plugin update hermes` re-copies the plugin",
     zcode: "the global bili install (hook/MCP point at its dist)",
     workbuddy: "the resident bili proxy (pure config routing — no copy to update)",
-    antigravity: "the global bili install (native plugin hooks/MCP/handoff point at its dist; `bili plugin install antigravity` refreshes plugin.json)",
+    antigravity: "the global bili install (native plugin hooks/MCP/handoff point at its dist); `bili plugin update antigravity` refreshes the plugin bundle",
 };
 
 /** Render `bili plugin list` as an aligned table with a version column (#2325).

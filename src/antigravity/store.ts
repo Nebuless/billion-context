@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS agy_conversation (
     model TEXT,
     context_window INTEGER NOT NULL DEFAULT 1000000,
     last_token_count INTEGER NOT NULL DEFAULT 0,
+    last_provider_tokens INTEGER,
+    anchor_message_count INTEGER NOT NULL DEFAULT 0,
     last_invocation_num INTEGER NOT NULL DEFAULT -1,
     last_nudge_invocation INTEGER NOT NULL DEFAULT -1,
     last_prepare_invocation INTEGER NOT NULL DEFAULT -1,
@@ -120,6 +122,8 @@ function rowToConversation(r: Record<string, unknown>): ConversationRecord {
         model: r.model === null || r.model === undefined ? null : String(r.model),
         contextWindow: Number(r.context_window ?? DEFAULT_CONTEXT_WINDOW),
         lastTokenCount: Number(r.last_token_count ?? 0),
+        lastProviderTokens: r.last_provider_tokens === null || r.last_provider_tokens === undefined ? null : Number(r.last_provider_tokens),
+        anchorMessageCount: Number(r.anchor_message_count ?? 0),
         lastInvocationNum: Number(r.last_invocation_num ?? -1),
         lastNudgeInvocation: Number(r.last_nudge_invocation ?? -1),
         lastPrepareInvocation: Number(r.last_prepare_invocation ?? -1),
@@ -182,6 +186,15 @@ export class AntigravityStore {
                 db.exec("PRAGMA journal_mode = WAL;");
                 db.exec("PRAGMA synchronous = NORMAL;");
                 db.exec(SCHEMA_SQL);
+                // Idempotent schema migration for existing DBs (C-3).
+                const cols = db.prepare("PRAGMA table_info(agy_conversation)").all() as Array<{ name?: string }>;
+                const colNames = new Set(cols.map((c) => c.name));
+                if (!colNames.has("last_provider_tokens")) {
+                    db.exec("ALTER TABLE agy_conversation ADD COLUMN last_provider_tokens INTEGER;");
+                }
+                if (!colNames.has("anchor_message_count")) {
+                    db.exec("ALTER TABLE agy_conversation ADD COLUMN anchor_message_count INTEGER NOT NULL DEFAULT 0;");
+                }
             }
         } catch (err) {
             try { db.close(); } catch {}
@@ -257,9 +270,10 @@ export class AntigravityStore {
                 `INSERT INTO agy_conversation (
                     conversation_id, lineage_id, generation, root_conversation_id, parent_conversation_id,
                     transcript_path, artifact_dir, model, context_window,
-                    last_token_count, last_invocation_num, last_nudge_invocation,
+                    last_token_count, last_provider_tokens, anchor_message_count,
+                    last_invocation_num, last_nudge_invocation,
                     last_prepare_invocation, last_trigger_invocation, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, -1, -1, -1, -1, ?, ?)`,
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, -1, -1, -1, -1, ?, ?)`,
             ).run(
                 params.conversationId,
                 lineageId,
@@ -313,6 +327,8 @@ export class AntigravityStore {
             model?: string | null;
             contextWindow?: number;
             lastTokenCount?: number;
+            lastProviderTokens?: number | null;
+            anchorMessageCount?: number;
             lastInvocationNum?: number;
             lastNudgeInvocation?: number;
             lastPrepareInvocation?: number;
@@ -323,13 +339,17 @@ export class AntigravityStore {
         if (!cur) return;
         this.db.prepare(
             `UPDATE agy_conversation
-             SET model = ?, context_window = ?, last_token_count = ?, last_invocation_num = ?,
+             SET model = ?, context_window = ?, last_token_count = ?,
+                 last_provider_tokens = ?, anchor_message_count = ?,
+                 last_invocation_num = ?,
                  last_nudge_invocation = ?, last_prepare_invocation = ?, last_trigger_invocation = ?, updated_at = ?
              WHERE conversation_id = ?`,
         ).run(
             patch.model !== undefined ? patch.model : cur.model,
             patch.contextWindow ?? cur.contextWindow,
             patch.lastTokenCount ?? cur.lastTokenCount,
+            patch.lastProviderTokens !== undefined ? patch.lastProviderTokens : cur.lastProviderTokens,
+            patch.anchorMessageCount !== undefined ? patch.anchorMessageCount : cur.anchorMessageCount,
             patch.lastInvocationNum ?? cur.lastInvocationNum,
             patch.lastNudgeInvocation ?? cur.lastNudgeInvocation,
             patch.lastPrepareInvocation ?? cur.lastPrepareInvocation,

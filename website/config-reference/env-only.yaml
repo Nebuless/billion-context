@@ -678,3 +678,102 @@ entries:
     desc_en: "Override the path of the bundled model registry snapshot (the models.dev snapshot read at runtime since #8131/KDD#26 — it is no longer inlined into every entry bundle). Unset: resolved relative to the importing entry at dist/registry-snapshot.json or dist/agent/../registry-snapshot.json. Missing/unreadable file degrades to an empty bundled snapshot (same discipline as lazy zod/jimp) — the live registry sources still apply."
     desc_zh: "内置模型快照文件的路径覆盖（#8131/KDD#26 起快照在运行时读盘、不再内联进每个入口 bundle）。缺省：按导入方入口深度解析 dist/registry-snapshot.json（dist/agent/* 入口取其上一级）。文件缺失/不可读时降级为空内置快照（同 zod/jimp 纪律），实时 registry 来源不受影响。"
     desc_ja: "バンドル済みモデルレジストリスナップショットのファイルパスのオーバーライド（#8131/KDD#26 以降、スナップショットは起動時にディスクから読み込み、エントリー bundle へのインライン展開は廃止）。未設定時: 読み込む側のエントリーの深さに応じて dist/registry-snapshot.json（dist/agent/* エントリは 1 階層上）を解決。ファイル欠落/読み込み不能時は空のスナップショットにデグレード（zod/jimp と同じ規律）— ライブレジストリソースは引き続き有効。"
+  - key: BILI_AGY_DATA_DIR
+    type: string
+    default: "$XDG_CONFIG_HOME/billion-context/antigravity or ~/.config/billion-context/antigravity"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Override the Antigravity native plugin state directory shared across hooks, MCP server, and `bili-agy-handoff` (holds `antigravity.db`, `config.json`, and plugin logs; KDD #27)."
+    desc_zh: "覆盖 Antigravity 原生插件在 hooks、MCP server 与 `bili-agy-handoff` 之间共享的状态目录（存放 `antigravity.db`、`config.json` 与插件日志；KDD #27）。"
+    desc_ja: "hooks、MCP サーバー、`bili-agy-handoff` 間で共有される Antigravity ネイティブプラグインの状態ディレクトリ（`antigravity.db`、`config.json`、プラグインログを保持；KDD #27）を上書きする。"
+  - key: BILI_AGY_OFFLOAD_MIN_TOKENS
+    type: integer
+    default: "2000"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Minimum estimated tokens before Antigravity native plugin `PostToolUse` offloads a tool result into SQLite `agy_content` (overrides `offload.minTokens` in Antigravity plugin `config.json`)."
+    desc_zh: "Antigravity 原生插件 `PostToolUse` 将大工具输出卸载至 SQLite `agy_content` 的最小估算 token 阈值（覆盖插件 `config.json` 中的 `offload.minTokens`）。"
+    desc_ja: "Antigravity ネイティブプラグインの `PostToolUse` がツール出力を SQLite `agy_content` にオフロードする最小推定トークン閾値（プラグイン `config.json` の `offload.minTokens` を上書き）。"
+  - key: BILI_AGY_OFFLOAD_HEAD_LINES
+    type: integer
+    default: "40"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Number of leading lines kept verbatim in an Antigravity native plugin offload stub (overrides `offload.headLines`)."
+    desc_zh: "Antigravity 原生插件卸载存根中原文保留的头部行数（覆盖 `offload.headLines`）。"
+    desc_ja: "Antigravity ネイティブプラグインのオフロードスタブに先頭からそのまま残す行数（`offload.headLines` を上書き）。"
+  - key: BILI_AGY_OFFLOAD_TAIL_LINES
+    type: integer
+    default: "20"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Number of trailing lines kept verbatim in an Antigravity native plugin offload stub (overrides `offload.tailLines`)."
+    desc_zh: "Antigravity 原生插件卸载存根中原文保留的尾部行数（覆盖 `offload.tailLines`）。"
+    desc_ja: "Antigravity ネイティブプラグインのオフロードスタブに末尾からそのまま残す行数（`offload.tailLines` を上書き）。"
+  - key: BILI_AGY_HANDOFF_MODE
+    type: "auto|manual|off|auto-headless"
+    default: "auto"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Generational handoff mode for the Antigravity native plugin: `auto` (persistent LS auto-handoff), `manual` (write seed file only), `off`, or `auto-headless` (allow auto-handoff in headless print mode)."
+    desc_zh: "Antigravity 原生插件的代际切换模式：`auto`（持久 LS 自动切换）、`manual`（仅生成种子文件）、`off`（关闭）或 `auto-headless`（无头模式下允许自动切换）。"
+    desc_ja: "Antigravity ネイティブプラグインの世代ハンドオフモード：`auto`（永続 LS で自動ハンドオフ）、`manual`（シードファイル出力のみ）、`off`、または `auto-headless`（ヘッドレスモードでも自動ハンドオフを許可）。"
+  - key: BILI_AGY_HANDOFF_PREPARE
+    type: integer
+    default: "180000"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Token threshold at which the Antigravity native plugin prepares for generational handoff (capped at 40% of context window)."
+    desc_zh: "Antigravity 原生插件进入代际切换准备阶段的 token 阈值（上限为上下文窗口的 40%）。"
+    desc_ja: "Antigravity ネイティブプラグインが世代ハンドオフの準備に入るトークン閾値（コンテキストウィンドウの 40% で上限）。"
+  - key: BILI_AGY_HANDOFF_TRIGGER
+    type: integer
+    default: "240000"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Token threshold at which the Antigravity native plugin triggers generational handoff (capped at 60% of context window)."
+    desc_zh: "Antigravity 原生插件触发代际切换的 token 阈值（上限为上下文窗口的 60%）。"
+    desc_ja: "Antigravity ネイティブプラグインが世代ハンドオフを発動するトークン閾値（コンテキストウィンドウの 60% で上限）。"
+  - key: BILI_AGY_HANDOFF_EMERGENCY
+    type: integer
+    default: "300000"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Emergency token threshold for Antigravity native plugin handoff (capped at 80% of context window)."
+    desc_zh: "Antigravity 原生插件代际切换的紧急 token 阈值（上限为上下文窗口的 80%）。"
+    desc_ja: "Antigravity ネイティブプラグインの緊急ハンドオフトークン閾値（コンテキストウィンドウの 80% で上限）。"
+  - key: BILI_AGY_HANDOFF_ACK_TIMEOUT_MS
+    type: integer
+    default: "60000"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Maximum wait (ms) for the detached Antigravity handoff archiver to observe child `SessionStart` ACK before timing out safely."
+    desc_zh: "Antigravity 后台归档器等待子会话 `SessionStart` ACK 的最长时长（毫秒），超时后安全退出不归档父会话。"
+    desc_ja: "Antigravity のバックグラウンドアーカイバが子会話の `SessionStart` ACK を待つ最大時間（ミリ秒）。タイムアウト時は親会話をアーカイブせず安全終了する。"
+  - key: BILI_AGY_HANDOFF_SEED_BUDGET_TOKENS
+    type: integer
+    default: "16000"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Token budget for the generational handoff seed prompt generated by `bili-agy-handoff`."
+    desc_zh: "`bili-agy-handoff` 生成代际切换种子提示词的 token 预算。"
+    desc_ja: "`bili-agy-handoff` が生成する世代ハンドオフシードプロンプトのトークン予算。"
+  - key: BILI_AGY_NUDGE_GROWTH_TOKENS
+    type: integer
+    default: "50000 (kernel default)"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Override the compression nudge growth interval (tokens) for the Antigravity native plugin (defaults to the kernel 50K contract)."
+    desc_zh: "覆盖 Antigravity 原生插件的压缩提示增长步长（token，缺省沿用 kernel 50K 契约）。"
+    desc_ja: "Antigravity ネイティブプラグインの圧縮ナッジ成長間隔（トークン）を上書きする（デフォルトはカーネルの 50K 契約）。"

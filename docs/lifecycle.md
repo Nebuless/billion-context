@@ -227,6 +227,19 @@
 | `BILI_DSH_CONTEXT_TAB` | dsh.contextTab 的 env 层（#4237）：`=0` 隐藏 DSH 顶栏「上下文」标签页（压缩及其余入口全部不受影响）；其他值强制开并覆盖文件层；缺省按文件层（默认 true）；下次页面加载 / dsh 重启生效 |
 | `BILI_DSH_MAX_TESTED_VERSION` | dsh native lane「高于已测最高版」启动提示的上限（#4545）：从注入包上方最近的 node_modules/@deepseek-ai/dsh/package.json 读运行中的构建，**严格高于**上限才弹一条启动提示，建议先回滚；默认 0.2.0-rc.2（CI e2e 锚点），新版本验证通过后抬高；空串 = 关闭检查；只提示不拦截 |
 
+### 2.10 Antigravity 原生插件车道（KDD #27）
+
+| 变量 | 一句话用途 |
+|------|-----------|
+| `BILI_AGY_DATA_DIR` | Antigravity 原生插件状态目录覆盖（默认 `$XDG_CONFIG_HOME/billion-context/antigravity` 或 `~/.config/billion-context/antigravity`），供 hooks/MCP/handoff 共享同一 `antigravity.db` |
+| `BILI_AGY_OFFLOAD_MIN_TOKENS` | PostToolUse 大工具输出卸载阈值（token，默认 2000） |
+| `BILI_AGY_OFFLOAD_HEAD_LINES` / `BILI_AGY_OFFLOAD_TAIL_LINES` | 卸载存根保留的头/尾行数（默认 40 / 20） |
+| `BILI_AGY_HANDOFF_MODE` | 代际切换模式：`auto`（默认，持久 LS 自动切换）/ `manual`（仅写种子文件）/ `off`（关闭）/ `auto-headless`（无头模式强制自动） |
+| `BILI_AGY_HANDOFF_PREPARE` / `BILI_AGY_HANDOFF_TRIGGER` / `BILI_AGY_HANDOFF_EMERGENCY` | 代际切换准备 / 触发 / 紧急 token 阈值（默认 180000 / 240000 / 300000，同时受窗口比例封顶） |
+| `BILI_AGY_HANDOFF_ACK_TIMEOUT_MS` | 后台归档器等待子会话 ACK 的超时（ms，默认 60000） |
+| `BILI_AGY_HANDOFF_SEED_BUDGET_TOKENS` | 代际切换种子 prompt 的 token 预算（默认 16000） |
+| `BILI_AGY_NUDGE_GROWTH_TOKENS` | Antigravity 原生插件的压缩提示增长步长覆盖（缺省沿用 kernel 50K 合同） |
+
 ## 3. 非环境变量的 BILI_* 标识符（勿与上表混淆）
 
 以下共享 `BILI_` 前缀但是代码常量/工具表/错误码，不是环境变量，不在 CI 检查范围：

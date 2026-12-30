@@ -127,6 +127,8 @@ export interface ConversationRecord {
     model: string | null;
     contextWindow: number;
     lastTokenCount: number;
+    lastProviderTokens: number | null;
+    anchorMessageCount: number;
     lastInvocationNum: number;
     lastNudgeInvocation: number;
     lastPrepareInvocation: number;

@@ -54,10 +54,8 @@ function resolveAgyLogPath(env: NodeJS.ProcessEnv = process.env): string {
     return path.join(resolveAgyDataDir(env), "antigravity-plugin.log");
 }
 
-/** Antigravity user config root: ~/.gemini/config (overrideable for tests). */
+/** Antigravity user config root: ~/.gemini/config (overrideable via HOME for tests). */
 function resolveGeminiConfigDir(env: NodeJS.ProcessEnv = process.env): string {
-    const override = env.BILI_AGY_CONFIG_DIR?.trim();
-    if (override) return override;
     const home = env.HOME?.trim() || os.homedir();
     return path.join(home, ".gemini", "config");
 }
@@ -75,8 +73,7 @@ export function resolveGeminiConfigFile(env: NodeJS.ProcessEnv = process.env): s
  *  the native plugin MUST stay dormant so we never double-compress or conflict. */
 export function isProxyLaneActive(env: NodeJS.ProcessEnv = process.env): boolean {
     if (env.BILLION_CONTEXT_PROXY?.trim()) return true;
-    if (env.BILI_LAUNCHER_ACTIVE?.trim() === "1") return true;
-    if (env.BILI_PROXY_URL?.trim()) return true;
+    if (env.BILI_LAUNCHER_LANE?.trim()) return true;
     const cloudCode = env.CLOUD_CODE_URL?.trim() ?? "";
     const geminiBase = env.GOOGLE_GEMINI_BASE_URL?.trim() ?? "";
     const gateway = env.AGY_LLM_GATEWAY_URL?.trim() ?? "";

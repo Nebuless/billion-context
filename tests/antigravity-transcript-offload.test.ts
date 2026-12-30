@@ -59,6 +59,7 @@ describe("antigravity transcript ingestion", () => {
             assert.equal(first.steps.length, 2, "must stop before RUNNING row");
             assert.equal(first.stoppedAtRunning, true);
             assert.equal(first.steps[1]?.inputTokens, 12000);
+            assert.equal(first.steps[1]?.cacheReadTokens, 8000);
             assert.equal(first.steps[1]?.model, "gemini-2.5-pro");
 
             // Now mark line3 DONE and add a partial trailing line without newline
@@ -246,7 +247,7 @@ describe("antigravity PostToolUse offloading", () => {
     it("detects proxy-lane dormancy when BILLION_CONTEXT_PROXY or launcher marker is set", () => {
         assert.equal(isProxyLaneActive({}), false);
         assert.equal(isProxyLaneActive({ BILLION_CONTEXT_PROXY: "http://127.0.0.1:41234" }), true);
-        assert.equal(isProxyLaneActive({ BILI_LAUNCHER_ACTIVE: "1" }), true);
+        assert.equal(isProxyLaneActive({ BILI_LAUNCHER_LANE: "antigravity" }), true);
         assert.equal(isProxyLaneActive({ CLOUD_CODE_URL: "http://127.0.0.1:41234/bili/https://daily-cloudcode-pa.googleapis.com" }), true);
     });
 

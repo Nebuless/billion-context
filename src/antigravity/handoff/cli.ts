@@ -42,12 +42,19 @@ export interface ExecuteHandoffOptions {
     env?: NodeJS.ProcessEnv;
     cwd?: string;
     client?: ConversationServiceClient;
+    /** Optional cli-server.json override for tests. */
+    daemonInfoPath?: string;
+    /** Bounded wait duration (ms) when another process holds an active CREATING lease. */
+    inProgressWaitMs?: number;
+    /** Poll interval (ms) while waiting on an active CREATING lease. */
+    inProgressPollIntervalMs?: number;
     /** Custom archiver launcher (tests override to avoid spawning real child). */
     spawnArchiver?: (args: {
         dbPath: string;
         handoffId: string;
         parentConversationId: string;
         ackTimeoutMs: number;
+        env?: NodeJS.ProcessEnv;
     }) => void;
 }
 
@@ -74,6 +81,7 @@ function defaultSpawnArchiver(args: {
     handoffId: string;
     parentConversationId: string;
     ackTimeoutMs: number;
+    env?: NodeJS.ProcessEnv;
 }): void {
     const distEntry = path.join(resolveBiliPackageRoot(), "dist", "antigravity-handoff.js");
     const entryPath = fs.existsSync(distEntry) ? distEntry : fileURLToPath(import.meta.url);
@@ -90,7 +98,7 @@ function defaultSpawnArchiver(args: {
         {
             detached: true,
             stdio: "ignore",
-            env: process.env,
+            env: args.env ?? process.env,
         },
     );
     child.unref();
@@ -184,6 +192,7 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             mode: cfg.handoff.mode,
             conversationServiceAvailable: serviceAvailable,
             env,
+            daemonInfoPath: opts.daemonInfoPath,
         });
 
         if (policy.policy === "off") {
@@ -251,6 +260,50 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             };
         }
 
+        if (slot.kind === "in-progress") {
+            // Another live process holds the CREATING lease (C-2): never call
+            // CreateConversation concurrently. Poll briefly for the peer to
+            // record childConversationId; otherwise return idempotently.
+            const waitMs = Math.max(0, opts.inProgressWaitMs ?? 2_000);
+            const intervalMs = Math.max(10, opts.inProgressPollIntervalMs ?? 100);
+            const deadline = Date.now() + waitMs;
+            let latest = store.getHandoffById(slot.record.handoffId);
+            while (
+                latest &&
+                !latest.childConversationId &&
+                latest.state === "CREATING" &&
+                Date.now() < deadline
+            ) {
+                await new Promise((r) => setTimeout(r, Math.min(intervalMs, Math.max(1, deadline - Date.now()))));
+                latest = store.getHandoffById(slot.record.handoffId);
+            }
+            if (latest?.childConversationId) {
+                if (latest.state !== "COMPLETE") {
+                    const launcher = opts.spawnArchiver ?? defaultSpawnArchiver;
+                    launcher({
+                        dbPath,
+                        handoffId: latest.handoffId,
+                        parentConversationId: conversationId,
+                        ackTimeoutMs: cfg.handoff.ackTimeoutMs,
+                        env,
+                    });
+                }
+                return {
+                    ok: true,
+                    mode: "auto",
+                    handoffId: latest.handoffId,
+                    childConversationId: latest.childConversationId,
+                    message: `Handoff already created child conversation ${latest.childConversationId} (gen ${conv.generation + 1}).`,
+                };
+            }
+            return {
+                ok: true,
+                mode: "auto",
+                handoffId: slot.record.handoffId,
+                message: `Handoff ${slot.record.handoffId} is already in progress by another process (leaseOwner=${slot.record.leaseOwner}); skipping duplicate creation.`,
+            };
+        }
+
         if (slot.kind === "already-created" && slot.record.childConversationId) {
             // Re-run idempotency: ensure detached archiver is launched to finish archiving.
             const launcher = opts.spawnArchiver ?? defaultSpawnArchiver;
@@ -259,6 +312,7 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
                 handoffId: slot.record.handoffId,
                 parentConversationId: conversationId,
                 ackTimeoutMs: cfg.handoff.ackTimeoutMs,
+                env,
             });
             return {
                 ok: true,
@@ -376,6 +430,7 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             handoffId,
             parentConversationId: conversationId,
             ackTimeoutMs: cfg.handoff.ackTimeoutMs,
+            env,
         });
 
         agyLog("info", `[handoff] Created+verified child=${createdId} gen=${conv.generation + 1} hid=${handoffId}; archiver spawned`, env);

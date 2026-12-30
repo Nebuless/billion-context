@@ -26,6 +26,19 @@ interface RenderedSeed {
     seedTokens: number;
 }
 
+/** Strip harness XML wrapper boilerplate from USER_INPUT messages so handoff
+ *  seeds capture the actual human objective instead of wrapper instructions (C-3). */
+function stripObjectiveBoilerplate(raw: string): string {
+    let cleaned = raw
+        .replace(/\x3ct3_code_instructions\x3e[\s\S]*?\x3c\/t3_code_instructions\x3e/gi, "")
+        .replace(/\x3cruntime_info\x3e[\s\S]*?\x3c\/runtime_info\x3e/gi, "")
+        .replace(/\x3cADDITIONAL_METADATA\x3e[\s\S]*?\x3c\/ADDITIONAL_METADATA\x3e/gi, "")
+        .replace(/\x3cUSER_SETTINGS_CHANGE\x3e[\s\S]*?\x3c\/USER_SETTINGS_CHANGE\x3e/gi, "")
+        .replace(/\x3c\/?(?:USER_REQUEST|user_request)\x3e/g, "");
+    cleaned = cleaned.replace(/\n{3,}/g, "\n\n").trim();
+    return cleaned;
+}
+
 export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
     const { store, session, handoffId, budgetTokens } = input;
     const conv = session.conversation;
@@ -50,18 +63,22 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
     const workspaceSection =
         workspaceLines.length > 0 ? `\n## Workspace\n${workspaceLines.join("\n")}` : "";
 
-    // Extract recent user objectives (last 3 non-bili user messages).
-    const userMsgs = session.messages.filter(
-        (m) =>
-            m.role === "user" &&
-            m.contentType === "text" &&
-            typeof m.text === "string" &&
-            m.text.trim().length > 0 &&
-            !m.text.startsWith("[bili]"),
-    );
-    const recentObjectives = userMsgs.slice(-3).map((m) => {
+    // Extract recent user objectives (last 3 non-bili user messages, stripped of wrapper XML).
+    const userMsgs = session.messages
+        .filter(
+            (m) =>
+                m.role === "user" &&
+                m.contentType === "text" &&
+                typeof m.text === "string" &&
+                !m.id.endsWith(":sys") &&
+                !m.id.endsWith(":bili-sys") &&
+                !m.text.startsWith("[bili]"),
+        )
+        .map((m) => ({ msg: m, text: stripObjectiveBoilerplate(m.text ?? "") }))
+        .filter((x) => x.text.length > 0);
+    const recentObjectives = userMsgs.slice(-3).map(({ msg: m, text }) => {
         const ref = session.state.messageRefs.byRaw[m.id] ?? m.id;
-        const snippet = (m.text ?? "").trim().slice(0, 600);
+        const snippet = text.slice(0, 600);
         return `- (g${conv.generation}:${ref}) ${snippet}`;
     });
     const objectivesSection =
@@ -107,7 +124,8 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
     for (let i = uncovered.length - 1; i >= 0; i--) {
         const m = uncovered[i]!;
         const ref = session.state.messageRefs.byRaw[m.id] ?? m.id;
-        const body = (m.text ?? "").trim();
+        const rawBody = m.text ?? "";
+        const body = (m.role === "user" ? stripObjectiveBoilerplate(rawBody) : rawBody).trim();
         if (!body) continue;
         const clipped = body.length > 800 ? `${body.slice(0, 600)}\n... [truncated; use decompress({ ref: "g${conv.generation}:${ref}" })]` : body;
         const entry = `- [g${conv.generation}:${ref} ${m.role}/${m.contentType}${m.toolName ? `:${m.toolName}` : ""}] ${clipped}`;

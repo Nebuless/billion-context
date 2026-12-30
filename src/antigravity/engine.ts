@@ -40,15 +40,29 @@ const core: CompressionCore = createCore({
     warn: (msg) => agyLog("warn", `[kernel] ${msg}`),
 });
 
-function buildKernelConfig(contextWindow: number, cfg: AntigravityPluginConfig): Config {
+export function buildKernelConfig(contextWindow: number, cfg: AntigravityPluginConfig): Config {
     const base = defaultConfig(contextWindow);
     const growth = cfg.nudge.growthTokens;
     return {
         ...base,
-        isCompressTool: (name: string) =>
-            name === "compress" ||
-            name.endsWith("_compress") ||
-            name.includes("bili_compress"),
+        isCompressTool: (name: string) => {
+            const lower = name.toLowerCase();
+            return (
+                lower === "compress" ||
+                /(?:^|_+)compress$/.test(lower) ||
+                /(?:^|_+)bili_+compress$/.test(lower)
+            );
+        },
+        // M-3 (#5109): mark host SYSTEM_MESSAGE injections with a virtual path
+        // so acp-kernel's lastUserAnchor never mistakes a system injection for
+        // the newest human USER_INPUT.
+        messagePathOf: (msg: CoreMessage) => {
+            if (msg.id.endsWith(":sys") || msg.id.endsWith(":bili-sys")) {
+                return "injection/system";
+            }
+            return undefined;
+        },
+        isMessageProtected: (msg: CoreMessage) => msg.id.endsWith(":bili-sys"),
         ...(growth !== undefined
             ? {
                   nudge: {
@@ -90,7 +104,8 @@ function parseStoredMessages(raw: string | null): CoreMessage[] {
 }
 
 /** Incrementally ingest any new transcript rows for conversationId and return
- *  the synchronized kernel state + messages + anchored token count. */
+ *  the synchronized kernel state + messages + anchored token count.
+ *  Wrapped in BEGIN IMMEDIATE (store.transaction) for multi-process safety (H-2). */
 export function syncConversationSession(
     store: AntigravityStore,
     conversationId: string,
@@ -103,88 +118,97 @@ export function syncConversationSession(
         skipProcessTurn?: boolean;
     },
 ): LoadedSession {
-    const conv = store.ensureConversation({
-        conversationId,
-        rootConversationId: hints?.rootConversationId,
-        transcriptPath: hints?.transcriptPath,
-        artifactDir: hints?.artifactDir,
-        model: hints?.model,
-        ...(hints?.model ? { contextWindow: estimateModelContextWindow(hints.model) } : {}),
-    });
+    return store.transaction(() => {
+        const conv = store.ensureConversation({
+            conversationId,
+            rootConversationId: hints?.rootConversationId,
+            transcriptPath: hints?.transcriptPath,
+            artifactDir: hints?.artifactDir,
+            model: hints?.model,
+            ...(hints?.model ? { contextWindow: estimateModelContextWindow(hints.model) } : {}),
+        });
 
-    const stored = store.loadKernelState(conversationId);
-    let state = parseStoredKernelState(stored?.stateJson ?? null);
-    let messages = parseStoredMessages(stored?.messagesJson ?? null);
+        const stored = store.loadKernelState(conversationId);
+        let state = parseStoredKernelState(stored?.stateJson ?? null);
+        let messages = parseStoredMessages(stored?.messagesJson ?? null);
 
-    let latestModel = conv.model ?? undefined;
-    let latestProviderTokens: number | undefined;
-    let anchorMessageCount = 0;
+        let latestModel = conv.model ?? undefined;
+        // Retain persisted provider usage anchor across non-PLANNER_RESPONSE
+        // and 0-byte-delta syncs (C-3).
+        let latestProviderTokens: number | undefined =
+            conv.lastProviderTokens !== null && conv.lastProviderTokens > 0
+                ? conv.lastProviderTokens
+                : undefined;
+        let anchorMessageCount = Math.min(conv.anchorMessageCount, messages.length);
 
-    const transcriptPath = hints?.transcriptPath ?? conv.transcriptPath;
-    if (transcriptPath && fs.existsSync(transcriptPath)) {
-        const cursor = store.getCursor(conversationId);
-        const startOffset = cursor && cursor.transcriptPath === transcriptPath ? cursor.byteOffset : 0;
-        const lastStep = cursor && cursor.transcriptPath === transcriptPath ? cursor.lastStepIdx : -1;
-        const inc = readTranscriptIncremental(transcriptPath, startOffset, lastStep);
-        if (inc.steps.length > 0 || inc.nextByteOffset !== startOffset) {
-            const offloads = loadOffloadMap(store, conversationId);
-            const mapped = mapStepsToCoreMessages(conversationId, inc.steps, messages, offloads);
-            if (mapped.newMessages.length > 0) {
-                messages = [...messages, ...mapped.newMessages];
+        const transcriptPath = hints?.transcriptPath ?? conv.transcriptPath;
+        if (transcriptPath && fs.existsSync(transcriptPath)) {
+            const cursor = store.getCursor(conversationId);
+            const startOffset = cursor && cursor.transcriptPath === transcriptPath ? cursor.byteOffset : 0;
+            const lastStep = cursor && cursor.transcriptPath === transcriptPath ? cursor.lastStepIdx : -1;
+            const inc = readTranscriptIncremental(transcriptPath, startOffset, lastStep);
+            if (inc.steps.length > 0 || inc.nextByteOffset !== startOffset) {
+                const offloads = loadOffloadMap(store, conversationId);
+                const mapped = mapStepsToCoreMessages(conversationId, inc.steps, messages, offloads);
+                if (mapped.newMessages.length > 0) {
+                    messages = [...messages, ...mapped.newMessages];
+                }
+                if (mapped.latestModel) latestModel = mapped.latestModel;
+                if (mapped.latestProviderTokens !== undefined) {
+                    latestProviderTokens = mapped.latestProviderTokens;
+                    anchorMessageCount = mapped.anchorMessageCount;
+                }
+                store.saveCursor({
+                    conversationId,
+                    transcriptPath,
+                    byteOffset: inc.nextByteOffset,
+                    lastStepIdx: inc.lastStepIdx,
+                });
             }
-            if (mapped.latestModel) latestModel = mapped.latestModel;
-            if (mapped.latestProviderTokens !== undefined) {
-                latestProviderTokens = mapped.latestProviderTokens;
-                anchorMessageCount = mapped.anchorMessageCount;
-            }
-            store.saveCursor({
-                conversationId,
-                transcriptPath,
-                byteOffset: inc.nextByteOffset,
-                lastStepIdx: inc.lastStepIdx,
-            });
         }
-    }
 
-    const contextWindow = latestModel ? estimateModelContextWindow(latestModel) : conv.contextWindow;
-    const { tokenCount, source } = computeAnchoredTokenCount(
-        messages,
-        latestProviderTokens,
-        anchorMessageCount,
-        conv.lastTokenCount,
-    );
-
-    // Ensure message refs are assigned even before a compress call.
-    // Callers that immediately invoke runKernelProcessTurn pass skipProcessTurn
-    // so processTurn runs once per invocation without advancing nudge baselines early.
-    const kernelCfg = buildKernelConfig(contextWindow, cfg);
-    if (!hints?.skipProcessTurn && messages.length > 0 && Object.keys(state.messageRefs.byRaw).length < messages.length) {
-        const pt = core.processTurn({
+        const contextWindow = latestModel ? estimateModelContextWindow(latestModel) : conv.contextWindow;
+        const { tokenCount, source } = computeAnchoredTokenCount(
             messages,
+            latestProviderTokens,
+            anchorMessageCount,
+            conv.lastTokenCount,
+        );
+
+        // Ensure message refs are assigned even before a compress call.
+        // Callers that immediately invoke runKernelProcessTurn pass skipProcessTurn
+        // so processTurn runs once per invocation without advancing nudge baselines early.
+        const kernelCfg = buildKernelConfig(contextWindow, cfg);
+        if (!hints?.skipProcessTurn && messages.length > 0 && Object.keys(state.messageRefs.byRaw).length < messages.length) {
+            const pt = core.processTurn({
+                messages,
+                state,
+                config: kernelCfg,
+                tokenCount,
+                tokenCountSource: source,
+                renderTags: "none",
+            });
+            state = pt.state;
+        }
+
+        store.saveKernelState(conversationId, JSON.stringify(state), JSON.stringify(messages));
+        store.updateConversationMetrics(conversationId, {
+            model: latestModel ?? null,
+            contextWindow,
+            lastTokenCount: tokenCount,
+            lastProviderTokens: latestProviderTokens ?? null,
+            anchorMessageCount,
+        });
+
+        const updatedConv = store.getConversation(conversationId) ?? conv;
+        return {
+            conversation: updatedConv,
             state,
-            config: kernelCfg,
+            messages,
             tokenCount,
             tokenCountSource: source,
-            renderTags: "none",
-        });
-        state = pt.state;
-    }
-
-    store.saveKernelState(conversationId, JSON.stringify(state), JSON.stringify(messages));
-    store.updateConversationMetrics(conversationId, {
-        model: latestModel ?? null,
-        contextWindow,
-        lastTokenCount: tokenCount,
+        };
     });
-
-    const updatedConv = store.getConversation(conversationId) ?? conv;
-    return {
-        conversation: updatedConv,
-        state,
-        messages,
-        tokenCount,
-        tokenCountSource: source,
-    };
 }
 
 /** Run kernel processTurn for PreInvocation and persist updated state. */
@@ -213,63 +237,67 @@ interface CompressToolResult {
     blocksCreated: number;
 }
 
-/** Execute `compress` MCP tool against the local in-repo kernel. */
+/** Execute `compress` MCP tool against the local in-repo kernel.
+ *  Wrapped in BEGIN IMMEDIATE (store.transaction) so concurrent hooks never
+ *  clobber newly created blocks (H-2). */
 export function executeCompressTool(
     store: AntigravityStore,
     conversationId: string,
     args: unknown,
     cfg: AntigravityPluginConfig,
 ): CompressToolResult {
-    const session = syncConversationSession(store, conversationId, cfg);
-    const parsed = parseCompressArgs(args);
-    if (!parsed.diagnostics.ok || parsed.ranges.length === 0) {
-        return {
-            ok: false,
-            text: `[Compression FAILED: ${parsed.diagnostics.kind}${parsed.diagnostics.invalidReasons?.length ? ` (${parsed.diagnostics.invalidReasons.join("; ")})` : ""}]`,
-            outcome: "error",
-            blocksCreated: 0,
-        };
-    }
-
-    const kernelCfg = buildKernelConfig(session.conversation.contextWindow, cfg);
-    try {
-        const applied = core.applyCompression({
-            ranges: parsed.ranges,
-            messages: session.messages,
-            state: session.state,
-            config: kernelCfg,
-        });
-        store.saveKernelState(conversationId, JSON.stringify(applied.state), JSON.stringify(session.messages));
-
-        const created = applied.result.blocksCreated;
-        const errors = applied.result.errors;
-        if (created === 0) {
-            const notes = [...errors, ...applied.result.warnings];
-            const skipNote = notes.length > 0 ? notes.join("; ") : "nothing to compress";
+    return store.transaction(() => {
+        const session = syncConversationSession(store, conversationId, cfg);
+        const parsed = parseCompressArgs(args);
+        if (!parsed.diagnostics.ok || parsed.ranges.length === 0) {
             return {
-                ok: errors.length === 0,
-                text: `[Compression no-op: ${skipNote}]`,
-                outcome: errors.length > 0 ? "error" : "noop",
+                ok: false,
+                text: `[Compression FAILED: ${parsed.diagnostics.kind}${parsed.diagnostics.invalidReasons?.length ? ` (${parsed.diagnostics.invalidReasons.join("; ")})` : ""}]`,
+                outcome: "error",
                 blocksCreated: 0,
             };
         }
-        const createdBlocks = applied.state.blocks.slice(-created);
-        const ids = createdBlocks.map((b) => `${b.blockId} (${b.startRef ?? "?"}-${b.endRef ?? "?"})`).join(", ");
-        const warnNote = applied.result.warnings.length > 0 ? ` (${applied.result.warnings.join("; ")})` : "";
-        return {
-            ok: true,
-            text: `[Compressed ${created} block(s): ${ids}${warnNote}. Persisted for lineage search & handoff seed.]`,
-            outcome: errors.length > 0 ? "partial" : "compressed",
-            blocksCreated: created,
-        };
-    } catch (err) {
-        return {
-            ok: false,
-            text: `[Compression FAILED: ${err instanceof Error ? err.message : String(err)}]`,
-            outcome: "error",
-            blocksCreated: 0,
-        };
-    }
+
+        const kernelCfg = buildKernelConfig(session.conversation.contextWindow, cfg);
+        try {
+            const applied = core.applyCompression({
+                ranges: parsed.ranges,
+                messages: session.messages,
+                state: session.state,
+                config: kernelCfg,
+            });
+            store.saveKernelState(conversationId, JSON.stringify(applied.state), JSON.stringify(session.messages));
+
+            const created = applied.result.blocksCreated;
+            const errors = applied.result.errors;
+            if (created === 0) {
+                const notes = [...errors, ...applied.result.warnings];
+                const skipNote = notes.length > 0 ? notes.join("; ") : "nothing to compress";
+                return {
+                    ok: errors.length === 0,
+                    text: `[Compression no-op: ${skipNote}]`,
+                    outcome: errors.length > 0 ? "error" : "noop",
+                    blocksCreated: 0,
+                };
+            }
+            const createdBlocks = applied.state.blocks.slice(-created);
+            const ids = createdBlocks.map((b) => `${b.blockId} (${b.startRef ?? "?"}-${b.endRef ?? "?"})`).join(", ");
+            const warnNote = applied.result.warnings.length > 0 ? ` (${applied.result.warnings.join("; ")})` : "";
+            return {
+                ok: true,
+                text: `[Compressed ${created} block(s): ${ids}${warnNote}. Persisted for lineage search & handoff seed.]`,
+                outcome: errors.length > 0 ? "partial" : "compressed",
+                blocksCreated: created,
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                text: `[Compression FAILED: ${err instanceof Error ? err.message : String(err)}]`,
+                outcome: "error",
+                blocksCreated: 0,
+            };
+        }
+    });
 }
 
 /** Parse optional lineage prefix `g<n>:<ref>` (e.g. `g1:b1` or `g1:m00005`). */

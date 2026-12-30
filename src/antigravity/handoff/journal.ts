@@ -85,13 +85,13 @@ function isPidAlive(pid: number): boolean {
 
 /** Detect a persistent `agy server` daemon by matching ANTIGRAVITY_LS_ADDRESS's
  *  port against ~/.gemini/antigravity-cli/daemon/cli-server.json (overridable
- *  via BILI_AGY_DAEMON_INFO_PATH for tests) and verifying its PID is alive. */
-function isPersistentAgyServerDaemon(env: NodeJS.ProcessEnv): boolean {
+ *  via `daemonInfoPath` option for tests) and verifying its PID is alive. */
+function isPersistentAgyServerDaemon(env: NodeJS.ProcessEnv, daemonInfoPath?: string): boolean {
     const lsPort = extractPortFromAddress(env.ANTIGRAVITY_LS_ADDRESS);
     if (lsPort === null) return false;
 
     const daemonPath =
-        env.BILI_AGY_DAEMON_INFO_PATH?.trim() ||
+        daemonInfoPath?.trim() ||
         path.join(env.HOME?.trim() || os.homedir(), ".gemini", "antigravity-cli", "daemon", "cli-server.json");
 
     try {
@@ -116,6 +116,7 @@ export function resolveSurfaceHandoffPolicy(params: {
     mode: HandoffMode;
     conversationServiceAvailable: boolean;
     env?: NodeJS.ProcessEnv;
+    daemonInfoPath?: string;
 }): EffectiveSurfacePolicy {
     if (params.mode === "off") {
         return { policy: "off", reason: "handoff.mode=off" };
@@ -131,11 +132,7 @@ export function resolveSurfaceHandoffPolicy(params: {
     }
 
     const env = params.env ?? process.env;
-    // Explicit test/user override signaling persistent LS vs headless.
-    if (env.BILI_AGY_PERSISTENT_LS === "1") {
-        return { policy: "auto", reason: "persistent LS (explicit)" };
-    }
-    if (env.BILI_AGY_HEADLESS === "1" || env.AGY_HEADLESS === "1") {
+    if (env.AGY_HEADLESS === "1") {
         return { policy: "manual", reason: "headless print mode (embedded LS exits with process)" };
     }
 
@@ -152,7 +149,7 @@ export function resolveSurfaceHandoffPolicy(params: {
         return { policy: "auto", reason: isDesktop ? "Antigravity Desktop App (persistent LS)" : "shared agy server (persistent LS)" };
     }
     if (lsVersion.startsWith("cli-")) {
-        if (isPersistentAgyServerDaemon(env)) {
+        if (isPersistentAgyServerDaemon(env, params.daemonInfoPath)) {
             return { policy: "auto", reason: "shared agy server (persistent LS)" };
         }
         return {
@@ -164,11 +161,11 @@ export function resolveSurfaceHandoffPolicy(params: {
 }
 
 interface AcquireOrRecoverResult {
-    kind: "proceed" | "already-created" | "already-complete";
+    kind: "proceed" | "already-created" | "already-complete" | "in-progress";
     record: HandoffJournalRecord;
 }
 
-/** CAS slot acquisition + crash recovery via tag lookup (AC-7). */
+/** CAS slot acquisition + crash recovery via known child id & tag lookup (AC-7). */
 export async function acquireOrRecoverHandoff(params: {
     store: AntigravityStore;
     client: ConversationServiceClient;
@@ -200,12 +197,30 @@ export async function acquireOrRecoverHandoff(params: {
             return { kind: "already-created", record: rec };
         }
         // Another live process is actively creating the child within its lease.
-        return { kind: "already-created", record: rec };
+        return { kind: "in-progress", record: rec };
     }
 
-    // We acquired the slot (fresh or lease takeover). Before creating a new
-    // child, check ConversationService for an already-created child carrying
-    // our handoff tag (crash-recovery idempotency).
+    // We acquired the slot (fresh, FAILED_SAFE retry, or expired lease takeover).
+    // First, if SQLite already recorded a childConversationId (e.g. FAILED_SAFE
+    // after transient GetConversation timeout), probe that exact child directly
+    // before falling back to tag lookup or CreateConversation (L-2).
+    if (rec.childConversationId) {
+        try {
+            const knownChild = await params.client.getConversation(rec.childConversationId);
+            if (knownChild) {
+                const updated = params.store.updateHandoffState(rec.handoffId, {
+                    state: "CHILD_VERIFIED",
+                    childConversationId: rec.childConversationId,
+                });
+                return { kind: "already-created", record: updated ?? rec };
+            }
+        } catch {
+            // Fall through to tag lookup / create if known child no longer exists.
+        }
+    }
+
+    // Before creating a new child, check ConversationService for an already-created
+    // child carrying our handoff tag (crash-recovery idempotency).
     try {
         const existingChild = await findChildByHandoffTag(params.client, rec.handoffId, params.projectId);
         const childId = extractConversationId(existingChild);

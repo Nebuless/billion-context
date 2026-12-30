@@ -110,7 +110,7 @@ QQ グループ：
 | **gemini**（Gemini CLI） | `bili gemini`（ランチャー、`GOOGLE_GEMINI_BASE_URL` の `/bili/` 書き換え）または `/bili/` プレフィックス — ランチャーのみ（ループ内でツールを差し込む口がありません、#1043） |
 | **iflow**（iFlow CLI） | `bili iflow`（ランチャー、`IFLOW_BASE_URL` の `/bili/` 書き換え）または `/bili/` プレフィックス |
 | **qwen**（Qwen Code） | `bili qwen`（ランチャー、証明書による MITM）または `/bili/` プレフィックス |
-| **antigravity**（Antigravity CLI / agy、Google） | `bili antigravity`（ランチャー、daily-cloudcode-pa.googleapis.com の `CLOUD_CODE_URL` の `/bili/` 書き換え — Antigravity の実際のデフォルトの上流、#3129）または `/bili/` プレフィックス — プラグインの差し込み口はありません（クローズドな Go の language_server で、ユーザープラグインの面は追加のみ、#2115） — 詳細：[docs/clients.md](docs/clients.md) |
+| **antigravity**（Antigravity CLI / agy、Google） | `bili plugin install antigravity`（ゼロプロキシのホスト追加型ネイティブプラグイン：`PostToolUse` オフロード、インプロセス `acp-kernel` MCP ツール、自動スレッドハンドオフ）または `bili antigravity`（ランチャー、daily-cloudcode-pa.googleapis.com の `CLOUD_CODE_URL` の `/bili/` 書き換え、#3129/#2115） — 詳細：[docs/clients.ja.md](docs/clients.ja.md) |
 | **mcode**（MiniMax Code） | `bili mcode`（証明書による MITM）または `/bili/` プレフィックス経由の [`billion-context`](https://github.com/ranxianglei/billion-context) — ネイティブモードはありません（イベントのフックのみで、モデルへのリクエストの差し込み口がありません。[#1050](https://github.com/ranxianglei/billion-context/issues/1050)） |
 | **aider** | `bili aider`（証明書による MITM）または `/bili/` プレフィックス経由の [`billion-context`](https://github.com/ranxianglei/billion-context) — ネイティブモードはありません（シェルコマンドだけのフックで、ツールを注入する口がありません。[#1048](https://github.com/ranxianglei/billion-context/issues/1048)） |
 | **copilot**（GitHub Copilot CLI） | `bili copilot`（ランチャー、証明書による MITM） — クローズドな Go のバイナリで、プラグインの差し込み口はありません（#1049） |

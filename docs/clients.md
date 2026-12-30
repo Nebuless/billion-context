@@ -730,9 +730,9 @@ installs a validated Antigravity plugin into
 `search_context` / `acp_status` / `bili_handoff`, rules, skill, and
 `bin/bili-agy-handoff`):
 - **Tool-output offloading**: `PostToolUse` offloads large non-protected tool
-  outputs (> 2000 tokens by default) to disk and replaces them via
-  `overwriteResult` with compact head/tail stubs (`o…` handles) recallable via
-  `decompress` or `read_file`.
+  outputs (> 2000 tokens by default) losslessly into the local SQLite content
+  store and replaces them via `overwriteResult` with compact head/tail stubs
+  (`o…` handles) recallable via `decompress({ ref: "o..." })` (or with `toFile`).
 - **In-process `acp-kernel` + lineage recall**: Hooks and MCP share a local
   SQLite WAL store to track transcript growth (KDD #8 50K nudge cadence),
   store compressed block summaries, and recall blocks/offloads across

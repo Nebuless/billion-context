@@ -97,7 +97,20 @@ try {
     rmSync(probeFile, { force: true });
     if (rEngine.status !== 0) fail(`lazy inline-engine import from dist/agent failed: ${(rEngine.stderr ?? "").slice(0, 400)}`);
 
-    console.log(`dist-thin-install: OK — cli ${installedVersion}; imported ${imported.length} agent bundle(s) [${imported.join(", ")}]; parse-checked browser bundle(s) [${parsed.join(", ")}]; engine+snapshot present`);
+    // 5. Antigravity native plugin entries + assets (M-4): verify all 3 CLI/MCP/hook
+    //    bundles ship and parse cleanly, and the plugin logo asset is present.
+    const agyEntries = ["antigravity-hook.js", "antigravity-mcp.js", "antigravity-handoff.js"];
+    for (const name of agyEntries) {
+        const file = path.join(pkgDir, "dist", name);
+        if (!existsSync(file)) fail(`dist/${name} missing from tarball`);
+        const chk = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
+        if (chk.status !== 0) fail(`parse check failed for dist/${name}: ${(chk.stderr ?? "").slice(0, 400)}`);
+    }
+    if (!existsSync(path.join(pkgDir, "dist", "antigravity-plugin", "logo.svg"))) {
+        fail("dist/antigravity-plugin/logo.svg missing from tarball");
+    }
+
+    console.log(`dist-thin-install: OK — cli ${installedVersion}; imported ${imported.length} agent bundle(s) [${imported.join(", ")}]; parse-checked browser bundle(s) [${parsed.join(", ")}]; antigravity native entries [${agyEntries.join(", ")}]; engine+snapshot present`);
 } finally {
     rmSync(scratch, { recursive: true, force: true });
 }

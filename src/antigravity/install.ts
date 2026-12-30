@@ -48,17 +48,31 @@ export interface AntigravityPluginStatus {
     distReady: boolean;
     missingDistFiles: string[];
     agyBinaryFound: boolean;
+    configParseError: string | null;
 }
 
-function readJsonObject(filePath: string): Record<string, unknown> {
+function readJsonObjectStrict(filePath: string): Record<string, unknown> {
     if (!fs.existsSync(filePath)) return {};
+    const raw = fs.readFileSync(filePath, "utf8");
+    if (raw.trim().length === 0) return {};
+    let parsed: unknown;
     try {
-        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : {};
-    } catch {
-        return {};
+        parsed = JSON.parse(raw);
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Malformed JSON in ${filePath}: ${msg} — refusing to overwrite`);
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error(`Expected JSON object in ${filePath} — refusing to overwrite`);
+    }
+    return parsed as Record<string, unknown>;
+}
+
+function readJsonObjectSafe(filePath: string): { data: Record<string, unknown>; parseError: string | null } {
+    try {
+        return { data: readJsonObjectStrict(filePath), parseError: null };
+    } catch (err) {
+        return { data: {}, parseError: err instanceof Error ? err.message : String(err) };
     }
 }
 
@@ -78,7 +92,7 @@ function writeJsonAtomicWithBackup(filePath: string, obj: Record<string, unknown
 }
 
 function enablePluginInGeminiConfig(configPath: string): void {
-    const cfg = readJsonObject(configPath);
+    const cfg = readJsonObjectStrict(configPath);
     const plugins =
         cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
             ? { ...(cfg.plugins as Record<string, unknown>) }
@@ -104,7 +118,7 @@ function enablePluginInGeminiConfig(configPath: string): void {
 
 function disableAndRemovePluginFromGeminiConfig(configPath: string): boolean {
     if (!fs.existsSync(configPath)) return false;
-    const cfg = readJsonObject(configPath);
+    const cfg = readJsonObjectStrict(configPath);
     if (!cfg.plugins || typeof cfg.plugins !== "object" || Array.isArray(cfg.plugins)) {
         return false;
     }
@@ -136,6 +150,10 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
     const env = opts.env ?? process.env;
     const pluginDir = resolveAgyPluginInstallDir(env);
     const configPath = resolveGeminiConfigFile(env);
+
+    // Validate config.json BEFORE writing plugin files so malformed user
+    // config aborts cleanly without leaving partial state (M-2).
+    readJsonObjectStrict(configPath);
 
     const manifest = generateAntigravityPluginBundle({
         targetDir: pluginDir,
@@ -195,6 +213,12 @@ export function removeAntigravityPlugin(opts: { env?: NodeJS.ProcessEnv } = {}):
     const pluginDir = resolveAgyPluginInstallDir(env);
     const configPath = resolveGeminiConfigFile(env);
 
+    // Validate config.json BEFORE removing plugin files so malformed user
+    // config aborts cleanly and leaves config.json untouched (M-2).
+    if (fs.existsSync(configPath)) {
+        readJsonObjectStrict(configPath);
+    }
+
     let dirRemoved = false;
     if (fs.existsSync(pluginDir)) {
         fs.rmSync(pluginDir, { recursive: true, force: true });
@@ -228,13 +252,14 @@ export function inspectAntigravityPluginStatus(opts: {
     const installed = fs.existsSync(manifestPath);
     let installedVersion: string | null = null;
     if (installed) {
-        const parsed = readJsonObject(manifestPath);
+        const parsed = readJsonObjectSafe(manifestPath).data;
         if (typeof parsed.version === "string") {
             installedVersion = parsed.version;
         }
     }
 
-    const cfg = readJsonObject(configPath);
+    const cfgRead = readJsonObjectSafe(configPath);
+    const cfg = cfgRead.data;
     const plugins =
         cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
             ? (cfg.plugins as Record<string, unknown>)
@@ -263,5 +288,6 @@ export function inspectAntigravityPluginStatus(opts: {
         distReady: missingDistFiles.length === 0,
         missingDistFiles,
         agyBinaryFound: findAgyBinary() !== null,
+        configParseError: cfgRead.parseError,
     };
 }

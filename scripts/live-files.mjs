@@ -185,6 +185,11 @@ export const LIVE_FILES = [
     // HTTP fixtures and short-lived python3 child fixtures (SIGKILL'd in t.after);
     // mkdtemp-isolated, no fixed ports.
     "tests/deploy-fleet-restart.test.ts",
+    // Antigravity native plugin tests: spawn short-lived node hook/MCP/handoff
+    // children against per-test mkdtemp dirs and listen(0) fake-LS servers;
+    // no shared ports, safe under --test-concurrency.
+    "tests/antigravity-handoff-bundle.test.ts",
+    "tests/antigravity-nudge-mcp.test.ts",
 ];
 
 /** Band width per live file: the zone ladder drifts +1 per EADDRINUSE retry;

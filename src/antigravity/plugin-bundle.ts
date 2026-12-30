@@ -43,6 +43,11 @@ function resolveAssetsDir(packageRoot: string): string {
     throw new Error(`Antigravity plugin assets not found under ${distAssets} or ${repoAssets}`);
 }
 
+function quoteCmdArg(value: string): string {
+    const normalized = value.replace(/\\/g, "/");
+    return `"${normalized.replace(/"/g, '\\"')}"`;
+}
+
 function shellQuote(value: string): string {
     return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -81,8 +86,15 @@ export function generateAntigravityPluginBundle(opts: PluginBundleOptions): Plug
 
     // 2. Root hooks.json — Antigravity ONLY loads root hooks.json (F3).
     //    NEVER register PreToolUse (AC-1 / historical F12 guard).
+    //    Use Windows-safe portable hook commands (bare `node` + double-quoted
+    //    forward-slash path, avoiding POSIX-only single quotes; M-4).
+    //    PostToolUse uses `matcher: "*"` because Antigravity's Go host uses
+    //    RE2 regexes which lack negative lookahead (?!...); bili's own tools
+    //    and protected orchestration tools are filtered in `isProtectedOrOwnTool`
+    //    inside `dist/antigravity-hook.js` (H-4).
+    const hookNodeBin = opts.nodeExecPath ? quoteCmdArg(opts.nodeExecPath) : "node";
     const hookCmd = (event: string) =>
-        `${shellQuote(nodeExec)} ${shellQuote(hookEntryPath)} --event ${event}`;
+        `${hookNodeBin} ${quoteCmdArg(hookEntryPath)} --event ${event}`;
 
     const hooksJson = {
         "billion-context": {

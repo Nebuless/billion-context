@@ -21,9 +21,9 @@ Use this skill when managing context growth, recalling compressed or offloaded h
 3. Batch multiple ranges in one `compress` call.
 
 ## How to Recall Offloaded or Compressed Content
-- Offloaded tool output (`o…` handle in stub): `decompress({ blockId: "o123456789abc" })` or `read_file` on the file path shown in the stub.
-- Compressed block (`b1`): `decompress({ blockId: "b1" })` (or `toFile` to write to disk without inflating context).
-- Prior generation in a lineage: `search_context({ query: "...", scope: "lineage" })`, then `decompress({ blockId: "g1:b1" })` or `decompress({ blockId: "g1:o..." })`.
+- Offloaded tool output (`o…` handle in stub, stored losslessly in the local SQLite content store): `decompress({ ref: "o123456789abc" })` (or pass `toFile: "/path/to/out.txt"` to write to disk without inflating context).
+- Compressed block (`b1`): `decompress({ ref: "b1" })` (or pass `toFile` to write to disk without inflating context).
+- Prior generation in a lineage: `search_context({ query: "...", scope: "lineage" })`, then `decompress({ ref: "g1:b1" })` or `decompress({ ref: "g1:o..." })`.
 
 ## How to Hand Off a Long Session
 1. Finish the current atomic edit/check and compress any remaining consumed ranges.

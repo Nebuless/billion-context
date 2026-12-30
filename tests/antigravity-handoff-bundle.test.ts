@@ -228,15 +228,19 @@ describe("antigravity handoff (fake LS integration)", () => {
                 ANTIGRAVITY_ROOT_CONVERSATION_ID: "parent-conv-1",
                 ANTIGRAVITY_LS_ADDRESS: fakeLs.address,
                 ANTIGRAVITY_CSRF_TOKEN: fakeLs.csrfToken,
-                BILI_AGY_ACK_TIMEOUT_MS: "5000",
+                BILI_AGY_HANDOFF_ACK_TIMEOUT_MS: "5000",
             };
 
+            let capturedAckTimeoutMs: number | undefined;
             const res1 = await executeHandoff({
                 reason: "auto-handoff test",
                 env,
-                spawnArchiver: () => {},
+                spawnArchiver: (args) => {
+                    capturedAckTimeoutMs = args.ackTimeoutMs;
+                },
             });
             assert.equal(res1.ok, true, JSON.stringify(res1));
+            assert.equal(capturedAckTimeoutMs, 5000, "BILI_AGY_HANDOFF_ACK_TIMEOUT_MS must propagate to archiver");
             assert.equal(res1.mode, "auto");
             assert.ok(res1.childConversationId);
             assert.equal(fakeLs.createCalls, 2, "first attempt rejected model, second succeeded with server default");
@@ -362,10 +366,10 @@ describe("antigravity handoff (fake LS integration)", () => {
             const liveDaemonPolicy = resolveSurfaceHandoffPolicy({
                 mode: "auto",
                 conversationServiceAvailable: true,
+                daemonInfoPath,
                 env: {
                     ANTIGRAVITY_LS_VERSION: "cli-1.6.6",
                     ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:43210",
-                    BILI_AGY_DAEMON_INFO_PATH: daemonInfoPath,
                 },
             });
             assert.equal(liveDaemonPolicy.policy, "auto");
@@ -374,10 +378,10 @@ describe("antigravity handoff (fake LS integration)", () => {
             const wrongPortPolicy = resolveSurfaceHandoffPolicy({
                 mode: "auto",
                 conversationServiceAvailable: true,
+                daemonInfoPath,
                 env: {
                     ANTIGRAVITY_LS_VERSION: "cli-1.6.6",
                     ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:49999",
-                    BILI_AGY_DAEMON_INFO_PATH: daemonInfoPath,
                 },
             });
             assert.equal(wrongPortPolicy.policy, "manual");
@@ -391,10 +395,10 @@ describe("antigravity handoff (fake LS integration)", () => {
             const deadPidPolicy = resolveSurfaceHandoffPolicy({
                 mode: "auto",
                 conversationServiceAvailable: true,
+                daemonInfoPath: deadDaemonPath,
                 env: {
                     ANTIGRAVITY_LS_VERSION: "cli-1.6.6",
                     ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:43210",
-                    BILI_AGY_DAEMON_INFO_PATH: deadDaemonPath,
                 },
             });
             assert.equal(deadPidPolicy.policy, "manual");

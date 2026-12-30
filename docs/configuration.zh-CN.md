@@ -396,6 +396,7 @@
 
 | Key | Type | Default | Env | Description |
 |-----|------|---------|-----|-------------|
+| `BILI_DIAGNOSTICS_DIR` | string | ~/.bili/diagnostics | — | 覆盖 `src/diagnostics.ts` 写入有界诊断记录的根目录（默认 `~/.bili/diagnostics`）。 |
 | `BILI_DSH_AUTHORED_COMPACTION` | boolean | true (on, #3901 flip) | — | 让 bili 本地应答 dsh 压缩摘要请求（返回折叠快照而非拒绝，#3733）：身份头 + 内核渲染格式的块摘要，零出口流量；重放经 #2432 再基线识别。 |
 | `BILI_DSH_CONTEXT_TAB` | boolean | true | — | dsh.contextTab 的 env 层（#4237）：0/false 移除 DSH 顶栏「上下文」标签页（其余一切照常工作）；其他取值强制开启并覆盖文件层；缺省 = 按文件层取值（默认 true）。下次页面加载 / dsh 重启生效。 |
 | `BILI_DSH_MAX_TESTED_VERSION` | string | 0.2.0-rc.2 (CI e2e anchor) | — | “dsh native lane 启动提示的“我们测过的最高版本”上限（#4545）：从注入包上方最近的 node_modules/@deepseek-ai/dsh/package.json 读出运行中的构建,**严格高于**上限才弹一条启动提示(持久日志 + 横幅),建议先回滚到上限版本。只覆盖"更新"一个方向:≤ 上限保持静默(旧版已知坏法有专门的失锁探测)。只提示、绝不拦截或阻断流量;新版本验证通过后抬高上限,空字符串 = 关闭本 lane 检查;读不到/解析不了的版本按静默处理。” |
@@ -471,6 +472,17 @@
 | `BILI_PLUGIN_BYPASS` | string | auto (unset = the inbound header decides) | — | x-bili-plugin-bypass 透传判定的运维覆盖开关（#6220），逐请求读取（无需重启）。三态：未设置（或 auto）= 现状——由入站头逐请求决定（legacy opencode-acp 会话绕过，其余走完整管线）；1/on/true = 强制 bypass——所有入站请求原样透传（不注入工具、不注入 nudge、不绑定会话）；0/off/false = 永不 bypass——忽略任何入站 x-bili-plugin-bypass 头，即使 legacy opencode-acp 会话也走完整管线。无法识别的取值按 auto 处理（= 现状）。按 #6220 owner 拍板仅环境变量（该头是宿主盖戳的线路契约，覆盖是逐进程运维姿态，而非逐路由配置项）。 |
 | `BILI_SESSION_CONTENT_STORE_PIN` | 1/true | unset (fold after save) | — | 让每个会话的 CCR 内容存储（{byRef}/{byHash} 原文）常驻内存，而不是在落盘后折叠掉（#4788 二期，讨论 #3916-E）；存储会在首次触及时从统一 ccr 镜像或 .content-store.json 侧车重新物化。未设置、0/false 或其他值 = 折叠（默认）。设计上仅环境变量。 |
 | `BILI_REGISTRY_SNAPSHOT` | string | shipped dist/registry-snapshot.json | — | 内置模型快照文件的路径覆盖（#8131/KDD#26 起快照在运行时读盘、不再内联进每个入口 bundle）。缺省：按导入方入口深度解析 dist/registry-snapshot.json（dist/agent/* 入口取其上一级）。文件缺失/不可读时降级为空内置快照（同 zod/jimp 纪律），实时 registry 来源不受影响。 |
+| `BILI_AGY_DATA_DIR` | string | $XDG_CONFIG_HOME/billion-context/antigravity or ~/.config/billion-context/antigravity | — | 覆盖 Antigravity 原生插件在 hooks、MCP server 与 `bili-agy-handoff` 之间共享的状态目录（存放 `antigravity.db`、`config.json` 与插件日志；KDD #27）。 |
+| `BILI_AGY_OFFLOAD_MIN_TOKENS` | integer | 2000 | — | Antigravity 原生插件 `PostToolUse` 将大工具输出卸载至 SQLite `agy_content` 的最小估算 token 阈值（覆盖插件 `config.json` 中的 `offload.minTokens`）。 |
+| `BILI_AGY_OFFLOAD_HEAD_LINES` | integer | 40 | — | Antigravity 原生插件卸载存根中原文保留的头部行数（覆盖 `offload.headLines`）。 |
+| `BILI_AGY_OFFLOAD_TAIL_LINES` | integer | 20 | — | Antigravity 原生插件卸载存根中原文保留的尾部行数（覆盖 `offload.tailLines`）。 |
+| `BILI_AGY_HANDOFF_MODE` | auto\|manual\|off\|auto-headless | auto | — | Antigravity 原生插件的代际切换模式：`auto`（持久 LS 自动切换）、`manual`（仅生成种子文件）、`off`（关闭）或 `auto-headless`（无头模式下允许自动切换）。 |
+| `BILI_AGY_HANDOFF_PREPARE` | integer | 180000 | — | Antigravity 原生插件进入代际切换准备阶段的 token 阈值（上限为上下文窗口的 40%）。 |
+| `BILI_AGY_HANDOFF_TRIGGER` | integer | 240000 | — | Antigravity 原生插件触发代际切换的 token 阈值（上限为上下文窗口的 60%）。 |
+| `BILI_AGY_HANDOFF_EMERGENCY` | integer | 300000 | — | Antigravity 原生插件代际切换的紧急 token 阈值（上限为上下文窗口的 80%）。 |
+| `BILI_AGY_HANDOFF_ACK_TIMEOUT_MS` | integer | 60000 | — | Antigravity 后台归档器等待子会话 `SessionStart` ACK 的最长时长（毫秒），超时后安全退出不归档父会话。 |
+| `BILI_AGY_HANDOFF_SEED_BUDGET_TOKENS` | integer | 16000 | — | `bili-agy-handoff` 生成代际切换种子提示词的 token 预算。 |
+| `BILI_AGY_NUDGE_GROWTH_TOKENS` | integer | 50000 (kernel default) | — | 覆盖 Antigravity 原生插件的压缩提示增长步长（token，缺省沿用 kernel 50K 契约）。 |
 
 <!-- /bili:gen -->
 

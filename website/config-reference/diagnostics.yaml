@@ -204,3 +204,12 @@ entries:
     desc_ja: "セッション内で保持される一時的な展開済みコンテンツのサイズ上限 (ブロック数)。"
     site_en: "<code>decompressTmpCap</code> — size cap for temporary decompressed blocks (default 50)."
     site_zh: "<code>decompressTmpCap</code> —— 临时展开块的大小上限（默认 50）。"
+  - key: BILI_DIAGNOSTICS_DIR
+    type: string
+    default: "~/.bili/diagnostics"
+    kind: env-only
+    audience: user
+    group: envonly
+    desc_en: "Override the root directory for bounded diagnostic records written by `src/diagnostics.ts`."
+    desc_zh: "覆盖 `src/diagnostics.ts` 写入有界诊断记录的根目录（默认 `~/.bili/diagnostics`）。"
+    desc_ja: "`src/diagnostics.ts` が有界診断レコードを書き込むルートディレクトリを上書きする（デフォルト `~/.bili/diagnostics`）。"

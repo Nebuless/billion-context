@@ -73,14 +73,17 @@ export function loadAntigravityConfig(env: NodeJS.ProcessEnv = process.env): Ant
         "auto";
     const prepareTokens =
         parsePositiveInt(env.BILI_AGY_HANDOFF_PREPARE) ??
+        parsePositiveInt(fileHandoff.prepareTokens) ??
         parsePositiveInt(fileHandoff.prepare) ??
         DEFAULT_PREPARE_TOKENS;
     const triggerTokens =
         parsePositiveInt(env.BILI_AGY_HANDOFF_TRIGGER) ??
+        parsePositiveInt(fileHandoff.triggerTokens) ??
         parsePositiveInt(fileHandoff.trigger) ??
         DEFAULT_TRIGGER_TOKENS;
     const emergencyTokens =
         parsePositiveInt(env.BILI_AGY_HANDOFF_EMERGENCY) ??
+        parsePositiveInt(fileHandoff.emergencyTokens) ??
         parsePositiveInt(fileHandoff.emergency) ??
         DEFAULT_EMERGENCY_TOKENS;
     const ackTimeoutMs =

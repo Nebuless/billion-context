@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import type { CoreMessage } from "acp-kernel";
 import { defaultCountTokens } from "acp-kernel";
+import { agyLog } from "./paths.js";
 import type { AntigravityStore } from "./store.js";
 import type { OffloadRecord, ParsedTranscriptStep } from "./types.js";
 
@@ -106,7 +107,12 @@ export function parseTranscriptLine(line: string, fallbackStepIdx: number): Pars
         const usage = asRecord(payload.usage) ?? asRecord(obj.usage) ?? payload;
         const model = asString(payload.model) ?? asString(obj.model);
         const inputTokens = asNumber(usage.input_tokens) ?? asNumber(usage.inputTokens);
-        const cacheReadTokens = asNumber(usage.cache_read_tokens) ?? asNumber(usage.cacheReadTokens) ?? 0;
+        const cacheReadTokens =
+            asNumber(usage.cache_read_tokens) ??
+            asNumber(usage.cacheReadTokens) ??
+            asNumber(usage.cached_tokens) ??
+            asNumber(usage.cachedTokens) ??
+            0;
         const outputTokens = asNumber(usage.output_tokens) ?? asNumber(usage.outputTokens);
         return {
             stepIdx,
@@ -142,6 +148,8 @@ export function parseTranscriptLine(line: string, fallbackStepIdx: number): Pars
         asString(payload.output) ??
         asString(payload.text) ??
         asString(payload.content) ??
+        asString(obj.toolResult) ??
+        asString(obj.tool_result) ??
         extractTextFromParts(payload.parts) ??
         "";
     return {
@@ -174,50 +182,90 @@ export function readTranscriptIncremental(
         return { steps: [], nextByteOffset: startByteOffset, lastStepIdx, stoppedAtRunning: false };
     }
     const stat = fs.statSync(transcriptPath);
-    // File shrank / rotated → restart from 0.
-    const offset = startByteOffset > stat.size ? 0 : Math.max(0, startByteOffset);
+    let offset = startByteOffset > stat.size ? 0 : Math.max(0, startByteOffset);
     if (offset >= stat.size) {
         return { steps: [], nextByteOffset: offset, lastStepIdx, stoppedAtRunning: false };
     }
 
-    const toRead = Math.min(stat.size - offset, maxBytes);
-    const buf = Buffer.allocUnsafe(toRead);
+    const steps: ParsedTranscriptStep[] = [];
+    let curStepIdx = lastStepIdx;
+    let stoppedAtRunning = false;
+
     const fd = fs.openSync(transcriptPath, "r");
-    let bytesRead = 0;
     try {
-        bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+        // Bounded loop so we can skip oversized (> maxBytes) lines and still
+        // ingest subsequent normal lines without wedging byte_offset (H-1).
+        for (let pass = 0; pass < 32 && offset < stat.size && !stoppedAtRunning; pass++) {
+            const toRead = Math.min(stat.size - offset, maxBytes);
+            const buf = Buffer.allocUnsafe(toRead);
+            const bytesRead = fs.readSync(fd, buf, 0, toRead, offset);
+            if (bytesRead <= 0) break;
+
+            const slice = buf.subarray(0, bytesRead);
+            let cursor = 0;
+            let skippedOversized = false;
+
+            while (cursor < slice.length) {
+                const nl = slice.indexOf(0x0a, cursor);
+                if (nl === -1) {
+                    if (cursor === 0 && offset + bytesRead < stat.size) {
+                        // A single JSONL line exceeds maxBytes (H-1): scan forward
+                        // in chunks to the next newline so the cursor never wedges.
+                        const scanChunkSize = Math.min(64 * 1024, Math.max(256, maxBytes));
+                        const scanBuf = Buffer.allocUnsafe(scanChunkSize);
+                        let scanPos = offset + bytesRead;
+                        let foundNlAbs = -1;
+                        while (scanPos < stat.size) {
+                            const n = fs.readSync(fd, scanBuf, 0, Math.min(scanChunkSize, stat.size - scanPos), scanPos);
+                            if (n <= 0) break;
+                            const idx = scanBuf.subarray(0, n).indexOf(0x0a);
+                            if (idx !== -1) {
+                                foundNlAbs = scanPos + idx;
+                                break;
+                            }
+                            scanPos += n;
+                        }
+                        if (foundNlAbs !== -1) {
+                            const skippedBytes = foundNlAbs - offset + 1;
+                            agyLog(
+                                "warn",
+                                `[transcript] Skipped oversized JSONL line (${skippedBytes} bytes > maxBytes=${maxBytes}) at offset ${offset} in ${transcriptPath}`,
+                            );
+                            offset = foundNlAbs + 1;
+                            curStepIdx += 1;
+                            skippedOversized = true;
+                        }
+                    }
+                    // Either incomplete trailing line (no newline yet) or oversized line handled.
+                    break;
+                }
+                const lineStr = slice.subarray(cursor, nl).toString("utf8");
+                const parsed = parseTranscriptLine(lineStr, curStepIdx + 1);
+                if (parsed && parsed.status === "RUNNING") {
+                    stoppedAtRunning = true;
+                    break;
+                }
+                cursor = nl + 1;
+                if (parsed) {
+                    if (parsed.stepIdx > curStepIdx) curStepIdx = parsed.stepIdx;
+                    steps.push(parsed);
+                }
+            }
+
+            if (skippedOversized) {
+                continue;
+            }
+            offset += cursor;
+            // Normal chunk finished (single-chunk read budget preserved).
+            break;
+        }
     } finally {
         fs.closeSync(fd);
     }
 
-    const slice = buf.subarray(0, bytesRead);
-    const steps: ParsedTranscriptStep[] = [];
-    let cursor = 0;
-    let curStepIdx = lastStepIdx;
-    let stoppedAtRunning = false;
-
-    while (cursor < slice.length) {
-        const nl = slice.indexOf(0x0a, cursor);
-        if (nl === -1) {
-            // Incomplete trailing line (no newline yet) — wait for flush.
-            break;
-        }
-        const lineStr = slice.subarray(cursor, nl).toString("utf8");
-        const parsed = parseTranscriptLine(lineStr, curStepIdx + 1);
-        if (parsed && parsed.status === "RUNNING") {
-            stoppedAtRunning = true;
-            break;
-        }
-        cursor = nl + 1;
-        if (parsed) {
-            if (parsed.stepIdx > curStepIdx) curStepIdx = parsed.stepIdx;
-            steps.push(parsed);
-        }
-    }
-
     return {
         steps,
-        nextByteOffset: offset + cursor,
+        nextByteOffset: offset,
         lastStepIdx: curStepIdx,
         stoppedAtRunning,
     };
@@ -307,6 +355,9 @@ export function mapStepsToCoreMessages(
         }
 
         if (step.type === "SYSTEM_MESSAGE") {
+            // Skip bili-injected PreInvocation nudges so they never bloat
+            // recommendation ranges or hijack lastUserAnchor (M-3, #5109).
+            if (step.isBiliInjected) continue;
             if (step.text && step.text.length > 0) {
                 newMessages.push({
                     id: `agy:${conversationId}:s${step.stepIdx}:sys`,

@@ -21,17 +21,32 @@ const PROTECTED_TOOL_NAMES = new Set([
     "bili_handoff",
     "update_steps",
     "ask_question",
+    // Antigravity / T3 orchestration control tools (H-4).
+    "manage_task",
+    "invoke_subagent",
+    "manage_subagents",
+    "task_status",
+    "mcp_t3-code_task_status",
+    "mcp_t3-code_t3_submit_output",
+    "t3_submit_output",
 ]);
 
 const BILI_SERVER_NAMES = new Set([
     "bili",
     "billion-context",
+    "billion_context",
     "billion-context_bili",
     "billion_context_bili",
 ]);
 
+const BILI_MCP_PREFIX_RE = /^mcp_+(?:billion[-_]context_+)?bili_+/;
+const BILI_MCP_OWN_TOOL_RE =
+    /^mcp_+(?:[a-z0-9_-]+_+)?(?:bili_+)?(?:compress|decompress|search_context|acp_status|acp_rule|acp_cache|acp_read_original_image|bili_handoff)$/;
+const ORCHESTRATION_MCP_TOOL_RE =
+    /^mcp_+t3[-_]code_+(?:task_status|t3_submit_output)$/;
+
 /** Returns true if a tool call belongs to bili's own MCP tools or is a
- *  protected metadata/planning tool that must NEVER be overwritten. */
+ *  protected metadata/planning/orchestration tool that must NEVER be overwritten. */
 export function isProtectedOrOwnTool(toolCall?: HookToolCall): boolean {
     if (!toolCall) return false;
     const rawName = (toolCall.name ?? "").trim();
@@ -39,17 +54,13 @@ export function isProtectedOrOwnTool(toolCall?: HookToolCall): boolean {
     const lower = rawName.toLowerCase();
 
     if (PROTECTED_TOOL_NAMES.has(lower)) return true;
-    // Antigravity namespaces plugin MCP tools as mcp_<plugin>_<server>_<tool>
-    // or mcp_<server>_<tool>.
+    // Antigravity / Claude / MCP hosts namespace plugin MCP tools with either
+    // single or double underscores: mcp_<plugin>_<server>_<tool>,
+    // mcp__<server>__<tool>, mcp_<server>_<tool> (H-4).
     if (
-        lower.startsWith("mcp_billion-context_") ||
-        lower.startsWith("mcp_billion_context_") ||
-        lower.startsWith("mcp_bili_") ||
-        lower.includes("_bili_compress") ||
-        lower.includes("_bili_decompress") ||
-        lower.includes("_bili_search_context") ||
-        lower.includes("_bili_acp_status") ||
-        lower.includes("_bili_bili_handoff")
+        BILI_MCP_PREFIX_RE.test(lower) ||
+        BILI_MCP_OWN_TOOL_RE.test(lower) ||
+        ORCHESTRATION_MCP_TOOL_RE.test(lower)
     ) {
         return true;
     }
@@ -62,7 +73,9 @@ export function isProtectedOrOwnTool(toolCall?: HookToolCall): boolean {
             (toolCall.args as Record<string, unknown>).server ??
             "",
         ).trim().toLowerCase();
-        if (BILI_SERVER_NAMES.has(srv) || srv.includes("billion-context")) return true;
+        if (BILI_SERVER_NAMES.has(srv) || srv.includes("billion-context") || srv.includes("billion_context")) {
+            return true;
+        }
         const tn = String(
             (toolCall.args as Record<string, unknown>).ToolName ??
             (toolCall.args as Record<string, unknown>).toolName ??
