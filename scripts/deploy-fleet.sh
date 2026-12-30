@@ -235,22 +235,79 @@ if live_watchers:
 elif not launcher_owned:
     spawn_env.pop("BILI_PARENT_PID", None)
 with open(os.devnull, "rb") as devnull_r, open(os.devnull, "wb") as devnull_w:
-    subprocess.Popen([bili_bin, "start", *args], env=spawn_env, stdin=devnull_r, stdout=devnull_w, stderr=devnull_w, start_new_session=True)
+    proc = subprocess.Popen([bili_bin, "start", *args], env=spawn_env, stdin=devnull_r, stdout=devnull_w, stderr=devnull_w, start_new_session=True)
 url = f"{origin}/__bili/health"
-health_polls = max(1, int(sys.argv[4])) if len(sys.argv) > 4 else 25
+health_polls = max(1, int(sys.argv[4])) if len(sys.argv) > 4 else 100
 healthy = False
 for _ in range(health_polls):
+    if proc.poll() is not None:
+        print(f"ERROR: replacement bili daemon exited early with code {proc.returncode}.", file=sys.stderr)
+        sys.exit(1)
     try:
         with urllib.request.urlopen(url, timeout=1) as resp:
-            print(resp.read().decode("utf-8", "replace"))
-            healthy = True
-            break
+            hdata = json.loads(resp.read().decode("utf-8", "replace"))
+            if hdata.get("ok"):
+                print(json.dumps(hdata))
+                healthy = True
+                break
     except Exception:
-        time.sleep(0.2)
+        pass
+    time.sleep(0.2)
+extra_watchers = live_watchers[1:]
 if not healthy:
     print(f"WARN: health check pending at {url}")
+    if extra_watchers and proc.poll() is None:
+        handoff_code = (
+            "import json, os, sys, time, urllib.request\n"
+            "origin, child_pid = sys.argv[1], int(sys.argv[2])\n"
+            "pending = [int(x) for x in sys.argv[3:]]\n"
+            "deadline = time.monotonic() + 120.0\n"
+            "while pending and time.monotonic() < deadline:\n"
+            "    try:\n"
+            "        os.kill(child_pid, 0)\n"
+            "    except ProcessLookupError:\n"
+            "        sys.exit(0)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    try:\n"
+            "        with urllib.request.urlopen(f'{origin}/__bili/health', timeout=2) as r:\n"
+            "            if json.loads(r.read().decode('utf-8', 'replace')).get('ok'):\n"
+            "                remaining = []\n"
+            "                for w in pending:\n"
+            "                    try:\n"
+            "                        os.kill(w, 0)\n"
+            "                    except ProcessLookupError:\n"
+            "                        continue\n"
+            "                    except OSError:\n"
+            "                        pass\n"
+            "                    try:\n"
+            "                        req = urllib.request.Request(\n"
+            "                            f'{origin}/__bili/watcher',\n"
+            "                            data=json.dumps({'pid': w}).encode('utf-8'),\n"
+            "                            headers={'Content-Type': 'application/json'},\n"
+            "                            method='POST',\n"
+            "                        )\n"
+            "                        with urllib.request.urlopen(req, timeout=2) as wr:\n"
+            "                            wr.read()\n"
+            "                    except Exception:\n"
+            "                        remaining.append(w)\n"
+            "                pending = remaining\n"
+            "                if not pending:\n"
+            "                    sys.exit(0)\n"
+            "    except Exception:\n"
+            "        pass\n"
+            "    time.sleep(0.25)\n"
+        )
+        with open(os.devnull, "rb") as devnull_r, open(os.devnull, "wb") as devnull_w:
+            subprocess.Popen(
+                [sys.executable, "-c", handoff_code, origin, str(proc.pid), *[str(w) for w in extra_watchers]],
+                stdin=devnull_r,
+                stdout=devnull_w,
+                stderr=devnull_w,
+                start_new_session=True,
+            )
     sys.exit(0)
-for wpid in live_watchers[1:]:
+for wpid in extra_watchers:
     try:
         req = urllib.request.Request(
             f"{origin}/__bili/watcher",

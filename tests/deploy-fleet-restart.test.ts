@@ -29,30 +29,33 @@ function isPidAlive(pid: number): boolean {
     }
 }
 
-function makeFakeBili(tmpDir: string, recordPath: string): string {
+function makeFakeBili(tmpDir: string, recordPath: string, stayAliveSec = 10): string {
     const binPath = path.join(tmpDir, "fake-bili.sh");
     const script = `#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 with open(${JSON.stringify(recordPath)}, "w", encoding="utf-8") as f:
     json.dump({
+        "pid": os.getpid(),
         "argv": sys.argv[1:],
         "BILI_LAUNCHER_LANE": os.environ.get("BILI_LAUNCHER_LANE"),
         "BILI_PARENT_PID": os.environ.get("BILI_PARENT_PID"),
         "BILI_ENCRYPTION_KEY": os.environ.get("BILI_ENCRYPTION_KEY"),
     }, f)
+if ${stayAliveSec} > 0:
+    time.sleep(${stayAliveSec})
 `;
     fs.writeFileSync(binPath, script, { mode: 0o755 });
     return binPath;
 }
 
 async function startMockHealthServer(
-    onHealth: () => { ok: boolean; watchdog?: { armed: boolean; watchers: number[] } },
+    onHealth: () => { status?: number; ok: boolean; watchdog?: { armed: boolean; watchers: number[] } },
     registeredWatchers: number[],
 ): Promise<{ server: http.Server; origin: string }> {
     const server = http.createServer((req, res) => {
         if (req.method === "GET" && req.url === "/__bili/health") {
             const payload = onHealth();
-            res.writeHead(200, { "Content-Type": "application/json" });
+            res.writeHead(payload.status ?? 200, { "Content-Type": "application/json" });
             res.end(JSON.stringify(payload));
             return;
         }
@@ -142,6 +145,12 @@ test("restart gate (non-triggering): refreshes watchers before stop, preserves l
     const watcher1 = spawnSleeper(false);
     const watcher2 = spawnSleeper(false);
     t.after(() => {
+        if (fs.existsSync(recordPath)) {
+            try {
+                const rec = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+                if (typeof rec.pid === "number") process.kill(rec.pid, "SIGKILL");
+            } catch {}
+        }
         for (const c of [oldDaemon, watcher1, watcher2]) {
             try { c.kill("SIGKILL"); } catch {}
         }
@@ -187,6 +196,69 @@ test("restart gate (non-triggering): refreshes watchers before stop, preserves l
     assert.equal(spawned.BILI_ENCRYPTION_KEY, "top-secret-key");
     assert.equal(spawned.BILI_PARENT_PID, String(watcher1.pid!));
     assert.deepEqual(registered, [watcher2.pid!], "watcher attached during npm install was refreshed and re-registered");
+});
+
+test("restart gate (delayed startup): retains and re-registers extra watchers via detached handoff after health probe window expires", { skip: POSIX_SKIP }, async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-deploy-slow-"));
+    const recordPath = path.join(tmpDir, "spawned.json");
+    const fakeBili = makeFakeBili(tmpDir, recordPath, 15);
+    const oldDaemon = spawnSleeper(false);
+    const watcher1 = spawnSleeper(false);
+    const watcher2 = spawnSleeper(false);
+    t.after(() => {
+        if (fs.existsSync(recordPath)) {
+            try {
+                const rec = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+                if (typeof rec.pid === "number") process.kill(rec.pid, "SIGKILL");
+            } catch {}
+        }
+        for (const c of [oldDaemon, watcher1, watcher2]) {
+            try { c.kill("SIGKILL"); } catch {}
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+    await Promise.all([waitReady(oldDaemon), waitReady(watcher1), waitReady(watcher2)]);
+
+    let phase: "pre-stop" | "starting" | "ready" = "pre-stop";
+    const registered: number[] = [];
+    const { server, origin } = await startMockHealthServer(
+        () => {
+            if (phase === "pre-stop") {
+                phase = "starting";
+                return { status: 200, ok: true, watchdog: { armed: true, watchers: [watcher1.pid!, watcher2.pid!] } };
+            }
+            if (phase === "starting") {
+                return { status: 503, ok: false };
+            }
+            return { status: 200, ok: true, watchdog: { armed: true, watchers: [watcher1.pid!] } };
+        },
+        registered,
+    );
+    t.after(() => server.close());
+
+    const snapPath = path.join(tmpDir, "snap.json");
+    fs.writeFileSync(snapPath, JSON.stringify({
+        pid: oldDaemon.pid!,
+        start_args: ["--host", "127.0.0.1", "--port", "18791"],
+        origin,
+        env: { BILI_LAUNCHER_LANE: "antigravity" },
+        health_ok: true,
+        watchdog_armed: true,
+        watchers: [watcher1.pid!],
+    }), { mode: 0o600 });
+
+    // health_polls=2 expires while server returns 503, spawning the detached handoff worker.
+    const res = await runRestartScript(extractRestartPython(), fakeBili, snapPath, 5, 2);
+    assert.equal(res.status, 0, `expected exit 0, stderr=${res.stderr}`);
+    assert.match(res.stdout, /health check pending/);
+    assert.deepEqual(registered, [], "watcher2 not registered while replacement is still returning 503");
+
+    // Flip replacement health to 200 and verify the detached handoff worker delivers watcher2.
+    phase = "ready";
+    for (let i = 0; i < 40 && registered.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.deepEqual(registered, [watcher2.pid!], "detached handoff worker registered watcher2 once replacement became healthy");
 });
 
 test("restart gate (triggering): failed health probe aborts destructive restart without killing daemon or spawning replacement", { skip: POSIX_SKIP }, async (t) => {
