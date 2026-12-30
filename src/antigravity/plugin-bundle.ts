@@ -10,6 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { formatHandoffShellCommand } from "./nudge.js";
 import { resolveBiliPackageRoot, resolveBiliPackageVersion } from "./paths.js";
 
 interface PluginBundleOptions {
@@ -177,15 +178,29 @@ export function generateAntigravityPluginBundle(opts: PluginBundleOptions): Plug
     writeFile("bin/bili-agy-handoff.mjs", handoffMjsShim);
 
     // 5. Static assets: rules/AGENTS.md, skills/bili-context/SKILL.md, assets/logo.svg.
+    // Render the platform-safe rooted handoff command directly into rules and
+    // skill docs so both POSIX and Windows agents can run manual handoffs
+    // before receiving a PreInvocation advisory.
+    const resolvedHandoffCmd = formatHandoffShellCommand("threshold", { PLUGIN_ROOT: targetDir }, platform);
+    const renderGuidanceAsset = (srcRel: string, dstRel: string) => {
+        const src = path.join(assetsDir, srcRel);
+        const raw = fs.readFileSync(src, "utf8");
+        const rendered = raw.replaceAll(
+            'node "<pluginDir>/bin/bili-agy-handoff.mjs" --reason threshold',
+            resolvedHandoffCmd,
+        );
+        writeFile(dstRel, rendered);
+    };
+
+    renderGuidanceAsset(path.join("rules", "AGENTS.md"), path.join("rules", "AGENTS.md"));
+    renderGuidanceAsset(path.join("skills", "bili-context", "SKILL.md"), path.join("skills", "bili-context", "SKILL.md"));
+
     const copyAsset = (srcRel: string, dstRel: string) => {
         const src = path.join(assetsDir, srcRel);
         const dst = path.join(targetDir, dstRel);
         fs.copyFileSync(src, dst);
         filesWritten.push(dstRel);
     };
-
-    copyAsset(path.join("rules", "AGENTS.md"), path.join("rules", "AGENTS.md"));
-    copyAsset(path.join("skills", "bili-context", "SKILL.md"), path.join("skills", "bili-context", "SKILL.md"));
     copyAsset("logo.svg", path.join("assets", "logo.svg"));
 
     return {

@@ -27,11 +27,11 @@ Use this skill when managing context growth, recalling compressed or offloaded h
 
 ## How to Hand Off a Long Session
 1. Finish the current atomic edit/check and compress any remaining consumed ranges.
-2. Run the plugin's handoff CLI via `run_command`:
+2. Run the plugin's handoff CLI via `run_command` (cross-platform on POSIX, Windows CMD, and PowerShell):
    ```bash
-   "${PLUGIN_ROOT}/bin/bili-agy-handoff" --reason threshold
+   node "<pluginDir>/bin/bili-agy-handoff.mjs" --reason threshold
    ```
-   (Use the exact path printed in the `PreInvocation` advisory if `PLUGIN_ROOT` is not set in the shell.)
+   (Use the exact command printed in the `PreInvocation` advisory or `bili_handoff({ action: "status" })`.)
 3. On persistent Language Server surfaces (Desktop App, shared `agy server`), `bili-agy-handoff` creates a top-level continuation conversation with a budgeted seed, verifies it, and schedules a detached archiver to archive the parent once the child acknowledges.
 4. On ephemeral surfaces (`agy acp` or headless `-p`), `bili-agy-handoff` writes a manual markdown seed file and leaves the parent unarchived.
 5. After auto-handoff succeeds, stop working in the parent conversation immediately.

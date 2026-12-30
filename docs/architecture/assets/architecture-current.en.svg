@@ -58,6 +58,13 @@
   <text x="455" y="298" class="h" text-anchor="middle">lane-decisions routing</text>
   <text x="455" y="320" class="s" text-anchor="middle">request shape × sticky session binding</text>
 
+  <!-- antigravity host-additive lane (zero-proxy, KDD #27) -->
+  <rect x="30" y="376" width="550" height="106" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.8" stroke-dasharray="5 3"/>
+  <text x="305" y="400" class="h" text-anchor="middle">Antigravity host-additive lane (src/antigravity/, KDD #27)</text>
+  <text x="48" y="424" class="b">zero-proxy: PostToolUse offload + PreInvocation nudge + local eager MCP</text>
+  <text x="48" y="446" class="s">dedicated antigravity.db WAL store · agent-mediated thread handoff (bili-agy-handoff)</text>
+  <text x="48" y="466" class="s">calls acp-kernel directly in-process (dormant when bili proxy lane is active)</text>
+
   <!-- lanes -->
   <rect x="640" y="112" width="330" height="80" rx="8" fill="#eef2f7" stroke="#334155" stroke-width="2.5"/>
   <text x="805" y="138" class="h" text-anchor="middle">legacy full-resend path (today's default)</text>
@@ -167,6 +174,10 @@
     <path d="M1002,265 H1030" marker-end="url(#ar)"/>
     <path d="M1280,243 H1330" marker-end="url(#ar)"/>
     <path d="M1430,358 V402" marker-end="url(#ar)"/>
+  </g>
+  <!-- antigravity direct-to-kernel dashed arrow -->
+  <g stroke="#059669" fill="none" stroke-width="1.6" stroke-dasharray="5 3">
+    <path d="M580,470 H1080 V392" marker-end="url(#ar)"/>
   </g>
   <!-- state dual-channel arrows to storage -->
   <g stroke="#b91c1c" fill="none" stroke-width="1.4" stroke-dasharray="5 4">

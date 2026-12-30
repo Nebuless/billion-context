@@ -22,6 +22,8 @@ interface AntigravityInstallOptions {
     nodeExecPath?: string;
     /** Skip invoking `agy plugin validate --strict` (e.g. in unit tests without agy). */
     skipValidate?: boolean;
+    /** Preserve an existing boolean `enabled` state in config.json (used by `bili plugin update`). */
+    preserveEnabled?: boolean;
 }
 
 interface AntigravityInstallResult {
@@ -111,7 +113,7 @@ function writeJsonAtomicWithBackup(filePath: string, obj: Record<string, unknown
     fs.renameSync(tmp, filePath);
 }
 
-function enablePluginInGeminiConfig(configPath: string): void {
+function enablePluginInGeminiConfig(configPath: string, preserveEnabled = false): boolean {
     const cfg = readGeminiConfigStrict(configPath);
     const plugins = cfg.plugins
         ? { ...(cfg.plugins as Record<string, unknown>) }
@@ -120,16 +122,22 @@ function enablePluginInGeminiConfig(configPath: string): void {
         ? { ...(plugins["billion-context"] as Record<string, unknown>) }
         : {};
 
+    const nextEnabled =
+        preserveEnabled && typeof existing.enabled === "boolean"
+            ? existing.enabled
+            : true;
+
     // Keep config.json strictly minimal (matching Antigravity's protojson schema
     // used by tokeneconomizer: `{ enabled: true }`, no unknown custom keys).
     plugins["billion-context"] = {
         ...existing,
-        enabled: true,
+        enabled: nextEnabled,
     };
     delete (plugins["billion-context"] as Record<string, unknown>).installProvenance;
     delete (plugins["billion-context"] as Record<string, unknown>).installedFrom;
     cfg.plugins = plugins;
     writeJsonAtomicWithBackup(configPath, cfg);
+    return nextEnabled;
 }
 
 function disableAndRemovePluginFromGeminiConfig(configPath: string): boolean {
@@ -177,7 +185,7 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
         nodeExecPath: opts.nodeExecPath,
     });
 
-    enablePluginInGeminiConfig(configPath);
+    const enabledAfter = enablePluginInGeminiConfig(configPath, opts.preserveEnabled === true);
 
     let validated = false;
     let validationOutput: string | undefined;
@@ -215,7 +223,7 @@ export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): 
         message:
             `Installed Antigravity native plugin v${manifest.version} at ${pluginDir}` +
             (validated ? " (validated with agy plugin validate --strict)" : "") +
-            ` and enabled in ${configPath}.`,
+            (enabledAfter ? ` and enabled in ${configPath}.` : ` (preserved disabled state in ${configPath}).`),
     };
 }
 

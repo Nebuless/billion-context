@@ -13,7 +13,7 @@
 
 读图方式：
 
-- **从左到右是一次模型请求的完整路径。** 宿主车道（dsh / pi / opencode / codex / 裸代理客户端）自带身份（session id 走请求头；插件车道逐元素宿主 msgid 走信封——#5842 采集）。入站适配器 `prepare-*` 归一化 wire，`lane-decisions` 按请求形状 × 会话粘滞绑定把请求分到四条车道之一，车道把 canonical cores 交给 **acp-kernel 压缩内核**（折叠判定 / 摘要 / ref 账本——宿主侧工作从不改写内核），出站映射 `coreTo*` 重序列化到四条 wire，模型端点应答。
+- **从左到右是一次模型请求的完整路径。** 宿主车道（dsh / pi / opencode / codex / 裸代理客户端）自带身份（session id 走请求头；插件车道逐元素宿主 msgid 走信封——#5842 采集）。入站适配器 `prepare-*` 归一化 wire，`lane-decisions` 按请求形状 × 会话粘滞绑定把请求分到四条车道之一，车道把 canonical cores 交给 **acp-kernel 压缩内核**（折叠判定 / 摘要 / ref 账本——宿主侧工作从不改写内核），出站映射 `coreTo*` 重序列化到四条 wire，模型端点应答。**Antigravity 宿主追加型原生车道（`src/antigravity/`，KDD #27）** 完全绕开代理：Antigravity 钩子（`PostToolUse` 卸载 + `PreInvocation` 提醒）与本地 eager MCP 服务直接进程内调用同一 **acp-kernel** 与独立 `antigravity.db` WAL 库，并由 `bili-agy-handoff` 负责自动会话接力。
 - **靛色带是唯一的 SQLite 文件**（schema v11）：行级事实源。12 张表 chips + 红色 **kstate JSON** chip。
 - **右侧三个红盒是结构性痛点**，#5643 演进提案（快照表压缩底座）针对的就是它们：状态三处住、宿主身份不落盘、快路径各自打补丁。底部一行是演进目标（六段固定链、单一存储真源）——那是**提案**（#5643），尚未实现。
 
@@ -23,7 +23,7 @@
 |---|---|---|---|
 | `storage` | 统一 SQLite 存储（表族 / kstate / ckpt / GC） | [storage.zh-CN.md](./architecture/storage.zh-CN.md) · [EN](./architecture/storage.md) | ✅ |
 | `pipeline` | 请求管道（handle / prepare-* / relay / inject） | [pipeline.zh-CN.md](./architecture/pipeline.zh-CN.md) · [EN](./architecture/pipeline.md) | ✅ |
-| `lanes` | 宿主车道（dsh / pi / opencode / codex / 裸代理 + lane-decisions；Pi Anthropic 全量请求兼容） | [lanes.zh-CN.md](./architecture/lanes.zh-CN.md) · [EN](./architecture/lanes.md) | ✅ |
+| `lanes` | 宿主车道（dsh / pi / opencode / codex / 裸代理 + lane-decisions；Pi Anthropic 全量请求兼容；Antigravity 零代理宿主追加型原生车道 `src/antigravity/`，KDD #27） | [lanes.zh-CN.md](./architecture/lanes.zh-CN.md) · [EN](./architecture/lanes.md) | ✅ |
 | `kernel` | 压缩内核（acp-kernel：折叠 / 摘要 / ref 账本） | [kernel.zh-CN.md](./architecture/kernel.zh-CN.md) · [EN](./architecture/kernel.md) | ✅ |
 | `identity` | 会话与消息身份（session id / persona fork / msgid 通道） | [identity.zh-CN.md](./architecture/identity.zh-CN.md) · [EN](./architecture/identity.md) | ✅ |
 | `fastpaths` | 快路径（增量车道 / v5 watermark / D-lane 快照渲染） | [fastpaths.zh-CN.md](./architecture/fastpaths.zh-CN.md) · [EN](./architecture/fastpaths.md) | ✅ |

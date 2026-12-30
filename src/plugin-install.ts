@@ -3091,7 +3091,11 @@ async function updateLane(agent: PluginAgent, opts: PluginUpdateOpts, log: (leve
     if (agent === "antigravity") {
         const st = inspectAntigravityPluginStatus({ packageRoot: selfPackageRoot() });
         if (!st.installed) return ["antigravity: not installed — nothing to update"];
-        const res = installAntigravityPlugin({ packageRoot: selfPackageRoot(), skipValidate: true });
+        const res = installAntigravityPlugin({
+            packageRoot: selfPackageRoot(),
+            skipValidate: true,
+            preserveEnabled: true,
+        });
         return [`antigravity: refreshed native plugin at ${res.pluginDir} (v${res.version}) — restart Antigravity to pick up changes`];
     }
     if (agent === "pi") {

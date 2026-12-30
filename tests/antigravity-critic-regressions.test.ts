@@ -28,7 +28,7 @@ import { formatHandoffShellCommand, handlePreInvocation, resolveHandoffCommandPa
 import { isProtectedOrOwnTool } from "../src/antigravity/offload.js";
 import { generateAntigravityPluginBundle } from "../src/antigravity/plugin-bundle.js";
 import { AntigravityStore, ensureAntigravitySqliteEngine } from "../src/antigravity/store.js";
-import { readTranscriptIncremental } from "../src/antigravity/transcript.js";
+import { mapStepsToCoreMessages, parseTranscriptLine, readTranscriptIncremental } from "../src/antigravity/transcript.js";
 
 function tmpDir(prefix: string): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1263,6 +1263,107 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             assert.equal(res.mode, "manual");
             assert.equal(res.manualSeedPath, undefined);
             assert.equal(fs.existsSync(path.join(dataDir, "handoffs")), false);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: installAntigravityPlugin({ preserveEnabled: true }) preserves enabled: false on update", () => {
+        const dir = tmpDir("bili-agy-codex-p2-preserve-enabled-");
+        try {
+            const env = { HOME: dir, USERPROFILE: dir };
+            const configDir = path.join(dir, ".gemini", "config");
+            fs.mkdirSync(configDir, { recursive: true });
+            const configPath = path.join(configDir, "config.json");
+            fs.writeFileSync(
+                configPath,
+                JSON.stringify({ plugins: { "billion-context": { enabled: false } } }, null, 2),
+                "utf8",
+            );
+
+            const res = installAntigravityPlugin({
+                env,
+                skipValidate: true,
+                preserveEnabled: true,
+            });
+            assert.equal(res.ok, true);
+            const after = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+                plugins: { "billion-context": { enabled: boolean } };
+            };
+            assert.equal(after.plugins["billion-context"].enabled, false);
+            assert.match(res.message, /preserved disabled state/);
+
+            // Fresh explicit install still enables.
+            const reEnable = installAntigravityPlugin({
+                env,
+                skipValidate: true,
+            });
+            assert.equal(reEnable.ok, true);
+            const afterEnable = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
+                plugins: { "billion-context": { enabled: boolean } };
+            };
+            assert.equal(afterEnable.plugins["billion-context"].enabled, true);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: parseTranscriptLine parses serialized camelCase argumentsJson and snake_case arguments_json", () => {
+        const line = JSON.stringify({
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            planner_response: {
+                response: "Checking directory.",
+                tool_calls: [
+                    { name: "run_command", argumentsJson: JSON.stringify({ command: "ls -la", cwd: "/tmp" }) },
+                    { name: "read_file", arguments_json: JSON.stringify({ path: "src/index.ts" }) },
+                    { name: "broken_json", argumentsJson: "{not-json" },
+                ],
+            },
+        });
+        const parsed = parseTranscriptLine(line, 3);
+        assert.ok(parsed);
+        assert.equal(parsed.toolCalls?.length, 3);
+        assert.deepEqual(parsed.toolCalls?.[0]?.args, { command: "ls -la", cwd: "/tmp" });
+        assert.deepEqual(parsed.toolCalls?.[1]?.args, { path: "src/index.ts" });
+        assert.deepEqual(parsed.toolCalls?.[2]?.args, { _raw: "{not-json" });
+
+        const mapped = mapStepsToCoreMessages("conv-args-json", [parsed], [], new Map());
+        const tcMsgs = mapped.newMessages.filter((m) => m.contentType === "tool-call");
+        assert.equal(tcMsgs.length, 3);
+        assert.deepEqual(JSON.parse(tcMsgs[0]!.text ?? "{}"), { command: "ls -la", cwd: "/tmp" });
+        assert.deepEqual(JSON.parse(tcMsgs[1]!.text ?? "{}"), { path: "src/index.ts" });
+        assert.deepEqual(JSON.parse(tcMsgs[2]!.text ?? "{}"), { _raw: "{not-json" });
+    });
+
+    it("Codex P2: generated rules/AGENTS.md and skills/bili-context/SKILL.md use rooted platform-safe handoff command", () => {
+        const dir = tmpDir("bili-agy-codex-p2-win-guidance-");
+        try {
+            const winDir = path.join(dir, "win-plugin");
+            generateAntigravityPluginBundle({
+                targetDir: winDir,
+                platform: "win32",
+            });
+            const winRules = fs.readFileSync(path.join(winDir, "rules", "AGENTS.md"), "utf8");
+            const winSkill = fs.readFileSync(path.join(winDir, "skills", "bili-context", "SKILL.md"), "utf8");
+            const expectedWinCmd = formatHandoffShellCommand("threshold", { PLUGIN_ROOT: winDir }, "win32");
+
+            assert.ok(winRules.includes(expectedWinCmd), `rules should include ${expectedWinCmd}`);
+            assert.ok(winSkill.includes(expectedWinCmd), `skill should include ${expectedWinCmd}`);
+            assert.ok(!winRules.includes("`bin/bili-agy-handoff "), "rules must not tell Windows users to run unrooted POSIX shim");
+            assert.ok(!winSkill.includes("${PLUGIN_ROOT}/bin/bili-agy-handoff"), "skill must not tell Windows users to run POSIX ${PLUGIN_ROOT} shim");
+
+            const posixDir = path.join(dir, "posix-plugin");
+            generateAntigravityPluginBundle({
+                targetDir: posixDir,
+                platform: "linux",
+            });
+            const posixRules = fs.readFileSync(path.join(posixDir, "rules", "AGENTS.md"), "utf8");
+            const posixSkill = fs.readFileSync(path.join(posixDir, "skills", "bili-context", "SKILL.md"), "utf8");
+            const expectedPosixCmd = formatHandoffShellCommand("threshold", { PLUGIN_ROOT: posixDir }, "linux");
+            assert.ok(posixRules.includes(expectedPosixCmd));
+            assert.ok(posixSkill.includes(expectedPosixCmd));
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

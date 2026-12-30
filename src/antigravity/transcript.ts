@@ -51,6 +51,24 @@ function parseTimestamp(tsRaw: unknown): number | undefined {
     return undefined;
 }
 
+function parseToolCallArgs(raw: unknown): Record<string, unknown> | undefined {
+    const rec = asRecord(raw);
+    if (rec) return rec;
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (!trimmed) return undefined;
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            const parsedRec = asRecord(parsed);
+            if (parsedRec) return parsedRec;
+            return { _value: parsed };
+        } catch {
+            return { _raw: trimmed };
+        }
+    }
+    return undefined;
+}
+
 /** Parse one JSONL line from Antigravity's transcript_full.jsonl into a
  *  normalized step. Returns null for empty/malformed lines. */
 export function parseTranscriptLine(line: string, fallbackStepIdx: number): ParsedTranscriptStep | null {
@@ -105,7 +123,11 @@ export function parseTranscriptLine(line: string, fallbackStepIdx: number): Pars
             const tco = asRecord(tc);
             if (!tco) continue;
             const name = asString(tco.name) ?? asString(tco.tool_name) ?? asString(tco.toolName) ?? "unknown_tool";
-            const args = asRecord(tco.args) ?? asRecord(tco.arguments) ?? asRecord(tco.arguments_json) ?? undefined;
+            const args =
+                parseToolCallArgs(tco.args) ??
+                parseToolCallArgs(tco.arguments) ??
+                parseToolCallArgs(tco.argumentsJson) ??
+                parseToolCallArgs(tco.arguments_json);
             toolCalls.push({ name, ...(args ? { args } : {}) });
         }
         const usage = asRecord(payload.usage) ?? asRecord(obj.usage) ?? payload;

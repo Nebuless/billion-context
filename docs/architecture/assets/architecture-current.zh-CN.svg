@@ -59,6 +59,13 @@
   <text x="455" y="298" class="h" text-anchor="middle">lane-decisions 分轨</text>
   <text x="455" y="320" class="s" text-anchor="middle">按请求形状 × 会话粘滞绑定</text>
 
+  <!-- antigravity host-additive lane (zero-proxy, KDD #27) -->
+  <rect x="30" y="376" width="550" height="106" rx="8" fill="#ecfdf5" stroke="#059669" stroke-width="1.8" stroke-dasharray="5 3"/>
+  <text x="305" y="400" class="h" text-anchor="middle">Antigravity 宿主追加型原生车道（src/antigravity/，KDD #27）</text>
+  <text x="48" y="424" class="b">零代理：PostToolUse 卸载 + PreInvocation 提醒 + 本地 eager MCP</text>
+  <text x="48" y="446" class="s">独立 antigravity.db WAL 库 · 代理介导自动会话接力（bili-agy-handoff）</text>
+  <text x="48" y="466" class="s">直接进程内调用 acp-kernel（启用 bili 代理车道时自动休眠）</text>
+
   <!-- lanes -->
   <rect x="640" y="112" width="330" height="80" rx="8" fill="#eef2f7" stroke="#334155" stroke-width="2.5"/>
   <text x="805" y="138" class="h" text-anchor="middle">legacy 全量重发路径（今天的默认主路径）</text>
@@ -165,6 +172,10 @@
     <path d="M1002,265 H1030" marker-end="url(#ar)"/>
     <path d="M1280,243 H1330" marker-end="url(#ar)"/>
     <path d="M1430,358 V402" marker-end="url(#ar)"/>
+  </g>
+  <!-- antigravity direct-to-kernel dashed arrow -->
+  <g stroke="#059669" fill="none" stroke-width="1.6" stroke-dasharray="5 3">
+    <path d="M580,470 H1080 V380" marker-end="url(#ar)"/>
   </g>
   <!-- state dual-channel arrows to storage -->
   <g stroke="#b91c1c" fill="none" stroke-width="1.4" stroke-dasharray="5 4">
