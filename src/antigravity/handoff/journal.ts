@@ -203,7 +203,7 @@ export async function acquireOrRecoverHandoff(params: {
 
     const rec = slot.record;
     if (!slot.acquired) {
-        if (rec.state === "COMPLETE") {
+        if (rec.state === "COMPLETE" || (rec.state === "MANUAL_SEED" && rec.childConversationId)) {
             return { kind: "already-complete", record: rec };
         }
         if (rec.childConversationId) {

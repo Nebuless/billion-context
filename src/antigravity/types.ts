@@ -79,6 +79,7 @@ export interface McpCallerIdentity {
 }
 
 export type HandoffState =
+    | "MANUAL_SEED"
     | "CREATING"
     | "CHILD_CREATED"
     | "CHILD_VERIFIED"

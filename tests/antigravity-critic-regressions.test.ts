@@ -11,6 +11,7 @@ import {
     buildKernelConfig,
     executeCompressTool,
     executeDecompressTool,
+    executeSearchTool,
     syncConversationSession,
 } from "../src/antigravity/engine.js";
 import { runArchiver } from "../src/antigravity/handoff/archiver.js";
@@ -1655,6 +1656,107 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             const hostResult = hostEnvOk?.result as { isError?: boolean };
             assert.notEqual(hostResult?.isError, true);
             assert.ok(JSON.stringify(hostEnvOk).includes("TOP_SECRET_VICTIM_TOKEN_998877"));
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: manual continuation seed persists bindable journal record so fresh child inherits lineage", async () => {
+        const dir = tmpDir("bili-agy-codex-p2-manual-bind-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            let offloadRef = "";
+            let parentLineageId = "";
+            const store = AntigravityStore.open(dbPath);
+            try {
+                const parent = store.ensureConversation({
+                    conversationId: "manual-parent-1",
+                    rootConversationId: "manual-parent-1",
+                });
+                parentLineageId = parent.lineageId;
+                const saved = store.saveOffload({
+                    conversationId: "manual-parent-1",
+                    stepIdx: 1,
+                    toolName: "read_file",
+                    originalText: "MANUAL_LINEAGE_SECRET_NEEDLE_4455",
+                    originalTokens: 120,
+                    stubTokens: 15,
+                    stubText: "[offloaded]",
+                });
+                offloadRef = saved.offloadRef;
+            } finally {
+                store.close();
+            }
+
+            // Generate manual seed when ConversationService is unavailable.
+            const res = await executeHandoff({
+                reason: "manual",
+                env: {
+                    BILI_AGY_DATA_DIR: dir,
+                    BILI_AGY_HANDOFF_MODE: "manual",
+                    ANTIGRAVITY_CONVERSATION_ID: "manual-parent-1",
+                    ANTIGRAVITY_ROOT_CONVERSATION_ID: "manual-parent-1",
+                },
+            });
+            assert.equal(res.ok, true);
+            assert.equal(res.mode, "manual");
+            assert.ok(res.handoffId);
+            assert.ok(res.manualSeedPath);
+
+            const seedText = fs.readFileSync(res.manualSeedPath!, "utf8");
+            assert.ok(seedText.includes(`bili-handoff:${res.handoffId}`));
+
+            // Fresh conversation receives the manual seed via SessionStart.
+            const store2 = AntigravityStore.open(dbPath);
+            try {
+                const journalBefore = store2.getHandoffById(res.handoffId!);
+                assert.equal(journalBefore?.state, "MANUAL_SEED");
+
+                const startOut = handleSessionStart(store2, {
+                    conversationId: "manual-child-1",
+                    rootConversationId: "manual-child-1",
+                    lastUserInput: seedText,
+                });
+                assert.ok(startOut.injectSteps && startOut.injectSteps.length === 1);
+
+                const child = store2.getConversation("manual-child-1");
+                assert.equal(child?.lineageId, parentLineageId);
+                assert.equal(child?.generation, 2);
+                assert.equal(child?.parentConversationId, "manual-parent-1");
+
+                // Journal stays MANUAL_SEED so parent is never terminated by PreInvocation.
+                const journalAfter = store2.getHandoffById(res.handoffId!);
+                assert.equal(journalAfter?.state, "MANUAL_SEED");
+                assert.equal(journalAfter?.childConversationId, "manual-child-1");
+
+                const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+                const parentPre = handlePreInvocation(
+                    store2,
+                    { conversationId: "manual-parent-1", rootConversationId: "manual-parent-1", invocationNum: 1 },
+                    cfg,
+                    { BILI_AGY_DATA_DIR: dir },
+                );
+                assert.equal(parentPre.terminationBehavior, undefined);
+
+                // Lineage search & offload decompress from fresh child retrieve parent history!
+                const search = executeSearchTool(
+                    store2,
+                    "manual-child-1",
+                    {
+                        query: "MANUAL_LINEAGE_SECRET_NEEDLE_4455",
+                        scope: "lineage",
+                    },
+                    cfg,
+                );
+                assert.equal(search.ok, true);
+                assert.ok(search.text.includes(offloadRef));
+
+                const restored = executeDecompressTool(store2, "manual-child-1", { ref: offloadRef }, cfg);
+                assert.equal(restored.ok, true);
+                assert.ok(restored.text.includes("MANUAL_LINEAGE_SECRET_NEEDLE_4455"));
+            } finally {
+                store2.close();
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

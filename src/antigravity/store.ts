@@ -603,8 +603,11 @@ export class AntigravityStore {
                 return { acquired: true, reacquired: false, record: this.getHandoffById(handoffId)! };
             }
 
+            const isUnboundManual =
+                existing.state === "MANUAL_SEED" && existing.childConversationId === null;
             const canTakeover =
                 existing.state === "FAILED_SAFE" ||
+                isUnboundManual ||
                 (existing.state === "CREATING" && existing.leaseExpiresAt <= now);
 
             if (canTakeover) {
@@ -614,10 +617,61 @@ export class AntigravityStore {
                          error_message = NULL, updated_at = ?
                      WHERE handoff_id = ?`,
                 ).run(reason, leaseOwner, leaseExpiresAt, now, existing.handoffId);
-                return { acquired: true, reacquired: true, record: this.getHandoffById(existing.handoffId)! };
+                return {
+                    acquired: true,
+                    reacquired: !isUnboundManual,
+                    record: this.getHandoffById(existing.handoffId)!,
+                };
             }
 
             return { acquired: false, reacquired: false, record: existing };
+        });
+    }
+
+    /** Persist a bindable journal row for a manual continuation seed so that
+     *  starting a fresh conversation with the seed binds it to the parent
+     *  lineage via `SessionStart` without archiving or terminating the parent. */
+    recordManualHandoffSeed(params: {
+        handoffId?: string;
+        lineageId: string;
+        generation: number;
+        parentConversationId: string;
+        reason?: string;
+        now?: number;
+    }): HandoffJournalRecord {
+        return this.db.transaction(() => {
+            const now = params.now ?? Date.now();
+            const reason = params.reason ?? "manual";
+            const existing = this.getHandoffByLineageGen(params.lineageId, params.generation);
+            if (!existing) {
+                const handoffId = params.handoffId ?? crypto.randomUUID();
+                this.db.prepare(
+                    `INSERT INTO agy_handoff_journal (
+                        handoff_id, lineage_id, generation, parent_conversation_id, child_conversation_id,
+                        state, reason, lease_owner, lease_expires_at, seed_content_hash, child_acked_at,
+                        error_message, created_at, updated_at
+                     ) VALUES (?, ?, ?, ?, NULL, 'MANUAL_SEED', ?, 'manual', ?, NULL, NULL, NULL, ?, ?)`,
+                ).run(
+                    handoffId,
+                    params.lineageId,
+                    params.generation,
+                    params.parentConversationId,
+                    reason,
+                    now,
+                    now,
+                    now,
+                );
+                return this.getHandoffById(handoffId)!;
+            }
+            if (existing.state === "MANUAL_SEED" && existing.childConversationId === null) {
+                this.db.prepare(
+                    `UPDATE agy_handoff_journal
+                     SET reason = ?, updated_at = ?
+                     WHERE handoff_id = ?`,
+                ).run(reason, now, existing.handoffId);
+                return this.getHandoffById(existing.handoffId)!;
+            }
+            return existing;
         });
     }
 
@@ -687,8 +741,15 @@ export class AntigravityStore {
                 return null;
             }
             const now = Date.now();
-            const nextState: HandoffState =
-                cur.state === "COMPLETE" || cur.state === "ARCHIVING" ? cur.state : "CHILD_ACKED";
+            // Only active auto-handoff states transition to CHILD_ACKED (which wakes
+            // the detached archiver and stops the parent). Manual seeds and FAILED_SAFE
+            // records bind the child to the lineage while leaving the parent active.
+            const keepState =
+                cur.state === "COMPLETE" ||
+                cur.state === "ARCHIVING" ||
+                cur.state === "MANUAL_SEED" ||
+                cur.state === "FAILED_SAFE";
+            const nextState: HandoffState = keepState ? cur.state : "CHILD_ACKED";
             this.db.prepare(
                 `UPDATE agy_handoff_journal
                  SET state = ?, child_conversation_id = COALESCE(child_conversation_id, ?),

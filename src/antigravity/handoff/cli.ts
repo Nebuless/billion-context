@@ -220,17 +220,30 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
         }
 
         if (policy.policy === "manual" || !client) {
+            const manualRecord = store.recordManualHandoffSeed({
+                lineageId: conv.lineageId,
+                generation: conv.generation,
+                parentConversationId: conversationId,
+                reason: opts.reason,
+            });
             const seed = renderHandoffSeed({
                 store,
                 session,
-                handoffId: `manual-${Date.now()}`,
+                handoffId: manualRecord.handoffId,
                 budgetTokens: cfg.handoff.seedBudgetTokens,
                 cwd: opts.cwd ?? process.cwd(),
             });
+            if (manualRecord.state === "MANUAL_SEED") {
+                store.updateHandoffState(manualRecord.handoffId, {
+                    state: "MANUAL_SEED",
+                    seedContentHash: seed.seedContentHash,
+                });
+            }
             const seedPath = writeManualSeedFile(conv.artifactDir, dataDir, conversationId, conv.generation, seed.seedText);
             return {
                 ok: true,
                 mode: "manual",
+                handoffId: manualRecord.handoffId,
                 manualSeedPath: seedPath,
                 message:
                     `Manual handoff fallback (${policy.reason}). Parent conversation was NOT archived.\n` +
