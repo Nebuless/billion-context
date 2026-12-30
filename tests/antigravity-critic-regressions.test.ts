@@ -22,7 +22,7 @@ import {
     installAntigravityPlugin,
     removeAntigravityPlugin,
 } from "../src/antigravity/install.js";
-import { handlePreInvocation } from "../src/antigravity/nudge.js";
+import { formatHandoffShellCommand, handlePreInvocation, resolveHandoffCommandPath } from "../src/antigravity/nudge.js";
 import { isProtectedOrOwnTool } from "../src/antigravity/offload.js";
 import { generateAntigravityPluginBundle } from "../src/antigravity/plugin-bundle.js";
 import { AntigravityStore } from "../src/antigravity/store.js";
@@ -393,6 +393,7 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             assert.ok(st.configParseError && st.configParseError.includes("Malformed JSON"));
 
             // Codex P2: valid JSON with non-object `plugins` or `plugins["billion-context"]` must also abort
+            // all-or-nothing on BOTH install and remove (leaving existing pluginDir intact on remove).
             for (const badPayload of [
                 JSON.stringify({ plugins: ["tokeneconomizer"] }),
                 JSON.stringify({ plugins: "invalid" }),
@@ -410,11 +411,20 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
                     false,
                     "install must not write plugin files when config.plugins is malformed",
                 );
+                const installedDir = path.join(cfgDir, "plugins", "billion-context");
+                fs.mkdirSync(installedDir, { recursive: true });
+                fs.writeFileSync(path.join(installedDir, "plugin.json"), '{"name":"billion-context"}', "utf8");
                 assert.throws(
                     () => removeAntigravityPlugin({ env }),
                     /to be a JSON object/,
                 );
                 assert.equal(fs.readFileSync(configPath, "utf8"), badPayload, "remove must leave non-object plugins untouched");
+                assert.equal(
+                    fs.existsSync(path.join(installedDir, "plugin.json")),
+                    true,
+                    "remove must NOT delete pluginDir when config.plugins is malformed",
+                );
+                fs.rmSync(installedDir, { recursive: true, force: true });
                 const badStatus = inspectAntigravityPluginStatus({ env });
                 assert.ok(badStatus.configParseError?.includes("to be a JSON object"));
             }
@@ -913,6 +923,101 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             assert.equal(res.ok, false);
             assert.equal(res.mode, "manual");
             assert.equal(createCalls, 1, "ambiguous transport failure must NOT trigger a blind model-less retry");
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P1: fail closed when handoff-tag recovery is unavailable after prior ambiguous attempt", async () => {
+        const dir = tmpDir("bili-agy-codex-p1-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            store.ensureConversation({
+                conversationId: "parent-failclosed-1",
+                rootConversationId: "parent-failclosed-1",
+                lineageId: "lin-failclosed-1",
+                generation: 1,
+                model: "MODEL_A",
+            });
+            // Simulate a prior ambiguous CreateConversation attempt that left FAILED_SAFE.
+            const priorSlot = store.acquireHandoffSlot({
+                lineageId: "lin-failclosed-1",
+                generation: 1,
+                parentConversationId: "parent-failclosed-1",
+                reason: "threshold",
+                leaseOwner: "pid:prior",
+            });
+            store.updateHandoffState(priorSlot.record.handoffId, {
+                state: "FAILED_SAFE",
+                errorMessage: "prior transport timeout",
+            });
+            store.close();
+
+            let createCalls = 0;
+            const fakeClient = {
+                async getConversation(id: string) {
+                    if (id === "parent-failclosed-1") {
+                        return { id, metadata: { title: "FailClosed", model: "MODEL_A" }, annotations: { tags: [] } };
+                    }
+                    return null;
+                },
+                async listConversations() {
+                    throw new Error("503 Service Unavailable: ListConversations down");
+                },
+                async createConversation() {
+                    createCalls++;
+                    return { conversationId: "child-dup-should-not-happen" };
+                },
+            } as unknown as ConversationServiceClient;
+
+            const env = {
+                BILI_AGY_DATA_DIR: dir,
+                ANTIGRAVITY_CONVERSATION_ID: "parent-failclosed-1",
+                ANTIGRAVITY_ROOT_CONVERSATION_ID: "parent-failclosed-1",
+                ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:49999",
+                ANTIGRAVITY_CSRF_TOKEN: "tok",
+                BILI_AGY_HANDOFF_MODE: "auto-headless",
+            };
+
+            const res = await executeHandoff({
+                reason: "threshold",
+                env,
+                client: fakeClient,
+                spawnArchiver: () => {},
+            });
+            assert.equal(res.ok, false, "must fail closed when ListConversations is unavailable after prior attempt");
+            assert.equal(res.mode, "manual");
+            assert.ok(res.manualSeedPath && fs.existsSync(res.manualSeedPath));
+            assert.equal(createCalls, 0, "must NEVER call CreateConversation when tag recovery cannot confirm absence");
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: generates Windows-compatible handoff shims and PowerShell/CMD-safe shell command", () => {
+        const dir = tmpDir("bili-agy-codex-p2-win-");
+        try {
+            const bundleDir = path.join(dir, "plugin");
+            const manifest = generateAntigravityPluginBundle({
+                targetDir: bundleDir,
+                nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
+                platform: "win32",
+            });
+            assert.ok(manifest.handoffBinPath.endsWith("bili-agy-handoff.cmd"));
+            assert.ok(fs.existsSync(path.join(bundleDir, "bin", "bili-agy-handoff.cmd")));
+            assert.ok(fs.existsSync(path.join(bundleDir, "bin", "bili-agy-handoff.mjs")));
+            const cmdBody = fs.readFileSync(path.join(bundleDir, "bin", "bili-agy-handoff.cmd"), "utf8");
+            assert.ok(cmdBody.startsWith("@echo off\r\n"));
+            assert.ok(cmdBody.includes("C:\\Program Files\\nodejs\\node.exe"));
+            assert.ok(cmdBody.includes("%*"));
+
+            const env = { PLUGIN_ROOT: bundleDir };
+            assert.ok(resolveHandoffCommandPath(env, "win32").endsWith("bili-agy-handoff.cmd"));
+            const winCmd = formatHandoffShellCommand("threshold", env, "win32");
+            assert.ok(winCmd.startsWith('node "') && winCmd.includes("bili-agy-handoff.mjs") && winCmd.endsWith("--reason threshold"));
+            const posixCmd = formatHandoffShellCommand("threshold", env, "linux");
+            assert.ok(posixCmd.startsWith('"') && posixCmd.includes("bili-agy-handoff") && !posixCmd.includes(".mjs"));
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

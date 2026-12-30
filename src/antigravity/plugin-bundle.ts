@@ -21,6 +21,8 @@ interface PluginBundleOptions {
     nodeExecPath?: string;
     /** Override version string (defaults to package.json version). */
     version?: string;
+    /** Target platform (defaults to process.platform; overridable in tests). */
+    platform?: NodeJS.Platform;
 }
 
 interface PluginBundleManifest {
@@ -52,11 +54,17 @@ function shellQuote(value: string): string {
     return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+function escapeWindowsCmdQuoted(value: string): string {
+    // In CMD double-quoted strings, `%` expands env vars unless doubled and `"` closes the quote.
+    return value.replace(/"/g, '""').replace(/%/g, "%%");
+}
+
 /** Generate the complete Antigravity native plugin bundle at `opts.targetDir`. */
 export function generateAntigravityPluginBundle(opts: PluginBundleOptions): PluginBundleManifest {
     const packageRoot = opts.packageRoot ?? resolveBiliPackageRoot();
     const version = opts.version ?? resolveBiliPackageVersion(packageRoot);
     const nodeExec = opts.nodeExecPath ?? process.execPath;
+    const platform = opts.platform ?? process.platform;
     const assetsDir = resolveAssetsDir(packageRoot);
 
     const hookEntryPath = path.join(packageRoot, "dist", "antigravity-hook.js");
@@ -136,9 +144,20 @@ export function generateAntigravityPluginBundle(opts: PluginBundleOptions): Plug
         },
     };
 
-    // 4. bin/bili-agy-handoff executable shim.
-    const handoffBinPath = path.join(targetDir, "bin", "bili-agy-handoff");
+    // 4. Cross-platform handoff shims:
+    // - bin/bili-agy-handoff (POSIX sh, chmod 0755)
+    // - bin/bili-agy-handoff.cmd (Windows CMD / PowerShell batch shim)
+    // - bin/bili-agy-handoff.mjs (cross-shell Node launcher so `node "<path>"`
+    //   works identically in PowerShell, CMD, bash, and sh without `&` quoting issues)
+    const handoffPosixPath = path.join(targetDir, "bin", "bili-agy-handoff");
+    const handoffCmdPath = path.join(targetDir, "bin", "bili-agy-handoff.cmd");
+    const handoffBinPath = platform === "win32" ? handoffCmdPath : handoffPosixPath;
     const handoffShim = `#!/usr/bin/env sh\nexec ${shellQuote(nodeExec)} ${shellQuote(handoffEntryPath)} "$@"\n`;
+    const handoffCmdShim = `@echo off\r\n"${escapeWindowsCmdQuoted(nodeExec)}" "${escapeWindowsCmdQuoted(handoffEntryPath)}" %*\r\n`;
+    const handoffMjsShim =
+        `import { spawnSync } from "node:child_process";\n` +
+        `const res = spawnSync(${JSON.stringify(nodeExec)}, [${JSON.stringify(handoffEntryPath)}, ...process.argv.slice(2)], { stdio: "inherit" });\n` +
+        `process.exit(res.status ?? 1);\n`;
 
     const filesWritten: string[] = [];
     const writeFile = (relPath: string, content: string, mode?: number) => {
@@ -154,6 +173,8 @@ export function generateAntigravityPluginBundle(opts: PluginBundleOptions): Plug
     writeFile("hooks.json", JSON.stringify(hooksJson, null, 2) + "\n");
     writeFile("mcp_config.json", JSON.stringify(mcpConfigJson, null, 2) + "\n");
     writeFile("bin/bili-agy-handoff", handoffShim, 0o755);
+    writeFile("bin/bili-agy-handoff.cmd", handoffCmdShim);
+    writeFile("bin/bili-agy-handoff.mjs", handoffMjsShim);
 
     // 5. Static assets: rules/AGENTS.md, skills/bili-context/SKILL.md, assets/logo.svg.
     const copyAsset = (srcRel: string, dstRel: string) => {

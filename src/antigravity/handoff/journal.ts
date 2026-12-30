@@ -8,6 +8,7 @@ import type { AntigravityStore } from "../store.js";
 import type { HandoffJournalRecord, HandoffMode } from "../types.js";
 import {
     ConversationServiceClient,
+    ConversationServiceError,
     extractConversationId,
     extractConversationTags,
     type ConversationRecordApi,
@@ -28,15 +29,18 @@ export function generationTag(generation: number): string {
 }
 
 /** Look up an existing child conversation by `bili:hid:<handoffId>` tag via
- *  ListConversations so crash recovery after CreateConversation is idempotent. */
+ *  ListConversations so crash recovery after CreateConversation is idempotent.
+ *  Throws if pagination hits the safety cap with more pages remaining so callers
+ *  never treat an incomplete scan as proven absence. */
 export async function findChildByHandoffTag(
     client: ConversationServiceClient,
     handoffId: string,
     projectId?: string,
 ): Promise<ConversationRecordApi | null> {
     const tag = handoffTag(handoffId);
+    const maxPages = 20;
     let pageToken: string | undefined;
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < maxPages; page++) {
         const { conversations, nextPageToken } = await client.listConversations({
             includeArchived: true,
             projectId,
@@ -47,10 +51,10 @@ export async function findChildByHandoffTag(
             const tags = extractConversationTags(c);
             if (tags.includes(tag)) return c;
         }
-        if (!nextPageToken) break;
+        if (!nextPageToken) return null;
         pageToken = nextPageToken;
     }
-    return null;
+    throw new Error(`ListConversations exceeded ${maxPages} pages while verifying handoff tag ${tag}; cannot confirm absence`);
 }
 
 type EffectiveSurfacePolicy =
@@ -160,9 +164,18 @@ export function resolveSurfaceHandoffPolicy(params: {
     return { policy: "auto", reason: "persistent LS assumed (ConversationService 200)" };
 }
 
+function isConversationNotFoundError(err: unknown): boolean {
+    if (err instanceof ConversationServiceError) {
+        if (err.status === 404) return true;
+        if (err.connectCode && err.connectCode.toLowerCase() === "not_found") return true;
+    }
+    return false;
+}
+
 interface AcquireOrRecoverResult {
-    kind: "proceed" | "already-created" | "already-complete" | "in-progress";
+    kind: "proceed" | "already-created" | "already-complete" | "in-progress" | "recovery-unavailable";
     record: HandoffJournalRecord;
+    error?: string;
 }
 
 /** CAS slot acquisition + crash recovery via known child id & tag lookup (AC-7). */
@@ -214,13 +227,25 @@ export async function acquireOrRecoverHandoff(params: {
                 });
                 return { kind: "already-created", record: updated ?? rec };
             }
-        } catch {
-            // Fall through to tag lookup / create if known child no longer exists.
+        } catch (err) {
+            if (!isConversationNotFoundError(err)) {
+                const detail = err instanceof Error ? err.message : String(err);
+                const msg = `Cannot verify existing handoff child ${rec.childConversationId}: ${detail}`;
+                const updated = params.store.updateHandoffState(rec.handoffId, {
+                    state: "FAILED_SAFE",
+                    errorMessage: msg,
+                });
+                return { kind: "recovery-unavailable", record: updated ?? rec, error: msg };
+            }
+            // Definitive 404/not_found: fall through to tag lookup below.
         }
     }
 
     // Before creating a new child, check ConversationService for an already-created
     // child carrying our handoff tag (crash-recovery idempotency).
+    // When re-acquiring a prior slot (FAILED_SAFE or expired CREATING lease), a prior
+    // CreateConversation may have succeeded with an ambiguous outcome — if tag recovery
+    // is unavailable, fail closed instead of risking a duplicate continuation child.
     try {
         const existingChild = await findChildByHandoffTag(params.client, rec.handoffId, params.projectId);
         const childId = extractConversationId(existingChild);
@@ -231,8 +256,16 @@ export async function acquireOrRecoverHandoff(params: {
             });
             return { kind: "already-created", record: updated ?? rec };
         }
-    } catch {
-        // Non-fatal: proceed to create.
+    } catch (err) {
+        if (slot.reacquired || rec.childConversationId) {
+            const detail = err instanceof Error ? err.message : String(err);
+            const msg = `Handoff recovery lookup failed after prior attempt; refusing duplicate CreateConversation: ${detail}`;
+            const updated = params.store.updateHandoffState(rec.handoffId, {
+                state: "FAILED_SAFE",
+                errorMessage: msg,
+            });
+            return { kind: "recovery-unavailable", record: updated ?? rec, error: msg };
+        }
     }
 
     return { kind: "proceed", record: rec };

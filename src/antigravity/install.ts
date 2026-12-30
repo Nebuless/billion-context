@@ -229,10 +229,10 @@ export function removeAntigravityPlugin(opts: { env?: NodeJS.ProcessEnv } = {}):
     const pluginDir = resolveAgyPluginInstallDir(env);
     const configPath = resolveGeminiConfigFile(env);
 
-    // Validate config.json BEFORE removing plugin files so malformed user
-    // config aborts cleanly and leaves config.json untouched (M-2).
+    // Validate config.json (including nested plugins shape) BEFORE removing
+    // plugin files so malformed user config aborts all-or-nothing (M-2, Codex P2).
     if (fs.existsSync(configPath)) {
-        readJsonObjectStrict(configPath);
+        readGeminiConfigStrict(configPath);
     }
 
     let dirRemoved = false;

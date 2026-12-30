@@ -306,6 +306,24 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
             };
         }
 
+        if (slot.kind === "recovery-unavailable") {
+            const seed = renderHandoffSeed({
+                store,
+                session,
+                handoffId: slot.record.handoffId,
+                budgetTokens: cfg.handoff.seedBudgetTokens,
+                cwd: opts.cwd ?? process.cwd(),
+            });
+            const seedPath = writeManualSeedFile(conv.artifactDir, dataDir, conversationId, conv.generation, seed.seedText);
+            return {
+                ok: false,
+                mode: "manual",
+                handoffId: slot.record.handoffId,
+                manualSeedPath: seedPath,
+                message: `${slot.error ?? "Handoff recovery verification unavailable"}. Parent untouched; manual seed written to ${seedPath}.`,
+            };
+        }
+
         if (slot.kind === "already-created" && slot.record.childConversationId) {
             // Re-run idempotency: ensure detached archiver is launched to finish archiving.
             const launcher = opts.spawnArchiver ?? defaultSpawnArchiver;
@@ -361,6 +379,7 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
         } catch (firstErr) {
             // Before any retry, check if the server actually created the child
             // despite a timeout or connection drop (prevents duplicate children).
+            let tagRecoveryFailed = false;
             try {
                 const recovered = await findChildByHandoffTag(client, handoffId, projectId);
                 const recoveredId = recovered ? extractConversationId(recovered) : undefined;
@@ -369,13 +388,14 @@ export async function executeHandoff(opts: ExecuteHandoffOptions): Promise<Hando
                     createdId = recoveredId;
                 }
             } catch (recoverErr) {
+                tagRecoveryFailed = true;
                 agyLog("warn", `[handoff] Tag recovery lookup failed after CreateConversation error: ${recoverErr instanceof Error ? recoverErr.message : String(recoverErr)}`, env);
             }
 
             // D12: only retry without model on a definitive client model-validation
-            // rejection — never treat ambiguous transport/timeout/5xx failures as
-            // rejected models.
-            if (!createdId && preferredModel && isDefinitiveModelRejection(firstErr)) {
+            // rejection when tag recovery confirmed no child was created — never
+            // treat ambiguous transport/timeout/5xx failures as rejected models.
+            if (!createdId && !tagRecoveryFailed && preferredModel && isDefinitiveModelRejection(firstErr)) {
                 agyLog("warn", `[handoff] CreateConversation rejected model=${preferredModel}, retrying with server default: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`, env);
                 try {
                     const retry = await client.createConversation({

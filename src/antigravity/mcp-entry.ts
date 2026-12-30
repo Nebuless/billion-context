@@ -15,7 +15,7 @@ import {
     syncConversationSession,
 } from "./engine.js";
 import { renderHandoffSeed } from "./handoff/seed.js";
-import { isTopLevelConversation, resolveHandoffCommandPath } from "./nudge.js";
+import { formatHandoffShellCommand, isTopLevelConversation } from "./nudge.js";
 import {
     agyLog,
     isProxyLaneActive,
@@ -308,7 +308,7 @@ export function handleMcpRequest(
                 const topLevel = isTopLevelConversation(identity);
                 const thresholds = resolveHandoffThresholds(session.conversation.contextWindow, cfg.handoff);
                 const journal = store.getHandoffByParent(identity.conversationId);
-                const handoffCmd = resolveHandoffCommandPath(env);
+                const handoffShellCmd = formatHandoffShellCommand("manual", env);
                 let journalSummary = "none";
                 if (journal) {
                     const childSuffix = journal.childConversationId ? `, child=${journal.childConversationId}` : "";
@@ -319,7 +319,7 @@ export function handleMcpRequest(
                     `Lineage: ${session.conversation.lineageId} | Generation: ${session.conversation.generation}`,
                     `Live context: ~${session.tokenCount.toLocaleString()} tokens (prepare=${thresholds.prepare.toLocaleString()}, trigger=${thresholds.trigger.toLocaleString()}, emergency=${thresholds.emergency.toLocaleString()})`,
                     `Journal: ${journalSummary}`,
-                    `Execute via shell: "${handoffCmd}" --reason manual`,
+                    `Execute via shell: ${handoffShellCmd}`,
                 ];
                 if (args.previewSeed === true) {
                     const preview = renderHandoffSeed({

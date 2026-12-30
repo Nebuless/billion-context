@@ -17,12 +17,32 @@ export function isTopLevelConversation(input: { conversationId?: string; rootCon
     return !root || root === conv;
 }
 
-export function resolveHandoffCommandPath(env: NodeJS.ProcessEnv = process.env): string {
+function resolveHandoffPluginDir(env: NodeJS.ProcessEnv = process.env): string {
     const pluginRoot = env.PLUGIN_ROOT?.trim();
-    if (pluginRoot) {
-        return path.join(pluginRoot, "bin", "bili-agy-handoff");
+    return pluginRoot || resolveAgyPluginInstallDir(env);
+}
+
+export function resolveHandoffCommandPath(
+    env: NodeJS.ProcessEnv = process.env,
+    platform: NodeJS.Platform = process.platform,
+): string {
+    const binName = platform === "win32" ? "bili-agy-handoff.cmd" : "bili-agy-handoff";
+    return path.join(resolveHandoffPluginDir(env), "bin", binName);
+}
+
+/** Build a ready-to-run shell command string for `run_command` that works in
+ *  POSIX sh/bash as well as Windows PowerShell and CMD (Codex P2). */
+export function formatHandoffShellCommand(
+    reason: string,
+    env: NodeJS.ProcessEnv = process.env,
+    platform: NodeJS.Platform = process.platform,
+): string {
+    if (platform === "win32") {
+        const mjsPath = path.join(resolveHandoffPluginDir(env), "bin", "bili-agy-handoff.mjs");
+        return `node "${mjsPath}" --reason ${reason}`;
     }
-    return path.join(resolveAgyPluginInstallDir(env), "bin", "bili-agy-handoff");
+    const posixPath = resolveHandoffCommandPath(env, platform);
+    return `"${posixPath}" --reason ${reason}`;
 }
 
 /** Handle PreInvocation hook.
@@ -117,13 +137,13 @@ export function handlePreInvocation(
             if (topLevel && cfg.handoff.mode !== "off") {
                 const thresholds = resolveHandoffThresholds(conv.contextWindow, cfg.handoff);
                 const tok = session.tokenCount;
-                const handoffCmd = resolveHandoffCommandPath(env);
 
                 if (tok >= thresholds.emergency) {
+                    const emergencyCmd = formatHandoffShellCommand("emergency", env);
                     messagesToInject.push(
                         `[bili] URGENT HANDOFF REQUIRED: Live context is ~${tok.toLocaleString()} tokens (emergency threshold ${thresholds.emergency.toLocaleString()}). ` +
                         `Run \`compress\` for any unfolded completed work, then immediately run in the shell:\n` +
-                        `  "${handoffCmd}" --reason emergency\n` +
+                        `  ${emergencyCmd}\n` +
                         `Do nothing else after running that command.`,
                     );
                     userMarkdown = `**billion-context:** Context reached ~${tok.toLocaleString()} tokens (emergency handoff threshold). Initiating seamless thread handoff.`;
@@ -133,10 +153,11 @@ export function handlePreInvocation(
                         conv.lastTriggerInvocation < 0 ||
                         (invocationNum > conv.lastTriggerInvocation && invocationNum - conv.lastTriggerInvocation >= 2);
                     if (shouldRemind) {
+                        const thresholdCmd = formatHandoffShellCommand("threshold", env);
                         messagesToInject.push(
                             `[bili] Context is ~${tok.toLocaleString()} tokens (handoff trigger ${thresholds.trigger.toLocaleString()}). ` +
                             `Run \`compress\` for any unfolded completed work, then run exactly:\n` +
-                            `  "${handoffCmd}" --reason threshold\n` +
+                            `  ${thresholdCmd}\n` +
                             `Do nothing else after it.`,
                         );
                         userMarkdown = `**billion-context:** Context reached ~${tok.toLocaleString()} tokens. Preparing seamless continuation handoff.`;

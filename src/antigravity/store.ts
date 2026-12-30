@@ -530,7 +530,7 @@ export class AntigravityStore {
         leaseMs?: number;
         leaseExpiresAt?: number;
         now?: number;
-    }): { acquired: boolean; record: HandoffJournalRecord } {
+    }): { acquired: boolean; reacquired: boolean; record: HandoffJournalRecord } {
         return this.db.transaction(() => {
             const now = params.now ?? Date.now();
             const reason = params.reason ?? "";
@@ -556,7 +556,7 @@ export class AntigravityStore {
                     now,
                     now,
                 );
-                return { acquired: true, record: this.getHandoffById(handoffId)! };
+                return { acquired: true, reacquired: false, record: this.getHandoffById(handoffId)! };
             }
 
             const canTakeover =
@@ -570,10 +570,10 @@ export class AntigravityStore {
                          error_message = NULL, updated_at = ?
                      WHERE handoff_id = ?`,
                 ).run(reason, leaseOwner, leaseExpiresAt, now, existing.handoffId);
-                return { acquired: true, record: this.getHandoffById(existing.handoffId)! };
+                return { acquired: true, reacquired: true, record: this.getHandoffById(existing.handoffId)! };
             }
 
-            return { acquired: false, record: existing };
+            return { acquired: false, reacquired: false, record: existing };
         });
     }
 
