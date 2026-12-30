@@ -15,7 +15,7 @@ import {
 } from "../src/antigravity/engine.js";
 import { runArchiver } from "../src/antigravity/handoff/archiver.js";
 import { executeHandoff } from "../src/antigravity/handoff/cli.js";
-import { handleSessionStart } from "../src/antigravity/hook-entry.js";
+import { extractHandoffMarker, handleSessionStart } from "../src/antigravity/hook-entry.js";
 import { ConversationServiceClient, ConversationServiceError } from "../src/antigravity/handoff/conversation-service.js";
 import { acquireOrRecoverHandoff } from "../src/antigravity/handoff/journal.js";
 import { renderHandoffSeed } from "../src/antigravity/handoff/seed.js";
@@ -25,7 +25,7 @@ import {
     removeAntigravityPlugin,
 } from "../src/antigravity/install.js";
 import { formatHandoffShellCommand, handlePreInvocation, resolveHandoffCommandPath } from "../src/antigravity/nudge.js";
-import { isProtectedOrOwnTool } from "../src/antigravity/offload.js";
+import { handlePostToolUse, isProtectedOrOwnTool } from "../src/antigravity/offload.js";
 import { generateAntigravityPluginBundle } from "../src/antigravity/plugin-bundle.js";
 import { AntigravityStore, ensureAntigravitySqliteEngine } from "../src/antigravity/store.js";
 import { mapStepsToCoreMessages, parseTranscriptLine, readTranscriptIncremental } from "../src/antigravity/transcript.js";
@@ -1099,17 +1099,38 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
                 assert.ok(rendered.seedText.includes("bili-handoff:hid-oversized-budget"));
                 assert.ok(rendered.seedText.includes("truncated; use decompress"));
 
-                // Tiny budget (e.g., 1 token): even fixed header/footer must respect the ceiling.
-                const tiny = renderHandoffSeed({
+                // Budget below marker minimum must be rejected rather than truncating `bili-handoff:<id>`.
+                assert.throws(
+                    () =>
+                        renderHandoffSeed({
+                            store,
+                            session,
+                            handoffId: "hid-tiny-budget",
+                            budgetTokens: 1,
+                        }),
+                    RangeError,
+                );
+
+                // Small valid budget (>= marker minimum) keeps the complete marker intact and respects budgetTokens.
+                const smallBudget = 24;
+                const small = renderHandoffSeed({
                     store,
                     session,
-                    handoffId: "hid-tiny-budget",
-                    budgetTokens: 1,
+                    handoffId: "hid-small-budget",
+                    budgetTokens: smallBudget,
                 });
                 assert.ok(
-                    tiny.seedTokens <= 1,
-                    `Expected tiny seedTokens (${tiny.seedTokens}) <= 1`,
+                    small.seedTokens <= smallBudget,
+                    `Expected small seedTokens (${small.seedTokens}) <= ${smallBudget}`,
                 );
+                assert.equal(extractHandoffMarker(small.seedText), "hid-small-budget");
+
+                // User env config clamps tiny seedBudgetTokens to a safe minimum floor.
+                const clampedCfg = loadAntigravityConfig({
+                    BILI_AGY_DATA_DIR: dir,
+                    BILI_AGY_HANDOFF_SEED_BUDGET_TOKENS: "1",
+                });
+                assert.ok(clampedCfg.handoff.seedBudgetTokens >= 64);
             } finally {
                 store.close();
             }
@@ -1364,6 +1385,167 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
             const expectedPosixCmd = formatHandoffShellCommand("threshold", { PLUGIN_ROOT: posixDir }, "linux");
             assert.ok(posixRules.includes(expectedPosixCmd));
             assert.ok(posixSkill.includes(expectedPosixCmd));
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: offload refs are unique across conversations sharing the same 8-char prefix", () => {
+        const dir = tmpDir("bili-agy-codex-p2-offload-ref-");
+        try {
+            const store = AntigravityStore.open(path.join(dir, "antigravity.db"));
+            try {
+                const cfg = loadAntigravityConfig({
+                    BILI_AGY_DATA_DIR: dir,
+                    BILI_AGY_OFFLOAD_MIN_TOKENS: "50",
+                });
+                const payloadA = Array.from({ length: 120 }, (_, i) => `alpha-line-${i} ${"x".repeat(40)}`).join("\n");
+                const payloadB = Array.from({ length: 120 }, (_, i) => `beta-line-${i} ${"y".repeat(40)}`).join("\n");
+
+                const resA = handlePostToolUse(
+                    store,
+                    {
+                        conversationId: "shared1234-conv-alpha",
+                        rootConversationId: "shared1234-conv-alpha",
+                        stepIdx: 5,
+                        toolCall: { name: "read_file" },
+                        result: payloadA,
+                    },
+                    cfg,
+                );
+                const resB = handlePostToolUse(
+                    store,
+                    {
+                        conversationId: "shared1234-conv-beta",
+                        rootConversationId: "shared1234-conv-beta",
+                        stepIdx: 5,
+                        toolCall: { name: "read_file" },
+                        result: payloadB,
+                    },
+                    cfg,
+                );
+
+                assert.ok(resA.overwriteResult, "first conversation should offload");
+                assert.ok(resB.overwriteResult, "second conversation with shared 8-char prefix must also offload");
+
+                const offA = store.getOffloadByStep("shared1234-conv-alpha", 5)!;
+                const offB = store.getOffloadByStep("shared1234-conv-beta", 5)!;
+                assert.ok(offA && offB);
+                assert.notEqual(offA.offloadRef, offB.offloadRef);
+
+                const decA = executeDecompressTool(store, "shared1234-conv-alpha", { ref: offA.offloadRef }, cfg);
+                const decB = executeDecompressTool(store, "shared1234-conv-beta", { ref: offB.offloadRef }, cfg);
+                assert.equal(decA.ok, true);
+                assert.equal(decB.ok, true);
+                assert.ok(decA.text.includes("alpha-line-60"));
+                assert.ok(decB.text.includes("beta-line-60"));
+            } finally {
+                store.close();
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: handlePreInvocation checks handoff stop-state inside the transaction", () => {
+        const dir = tmpDir("bili-agy-codex-p2-tx-stop-");
+        try {
+            const store = AntigravityStore.open(path.join(dir, "antigravity.db"));
+            try {
+                const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+                store.ensureConversation({
+                    conversationId: "parent-tx-stop",
+                    rootConversationId: "parent-tx-stop",
+                });
+                const slot = store.acquireHandoffSlot({
+                    handoffId: "hid-tx-stop",
+                    lineageId: store.getConversation("parent-tx-stop")!.lineageId,
+                    generation: 1,
+                    parentConversationId: "parent-tx-stop",
+                });
+                // Simulate journal advancing to CHILD_VERIFIED right as the transaction begins.
+                const origTx = store.transaction.bind(store);
+                store.transaction = (<T>(fn: () => T): T => {
+                    store.updateHandoffState(slot.record.handoffId, {
+                        state: "CHILD_VERIFIED",
+                        childConversationId: "child-tx-stop",
+                    });
+                    return origTx(fn);
+                }) as typeof store.transaction;
+
+                const out = handlePreInvocation(
+                    store,
+                    {
+                        conversationId: "parent-tx-stop",
+                        rootConversationId: "parent-tx-stop",
+                        invocationNum: 3,
+                    },
+                    cfg,
+                );
+                assert.equal(out.terminationBehavior, "terminate");
+                assert.ok(out.injectSteps?.[0]?.systemMessage?.systemMessage.includes("child-tx-stop"));
+            } finally {
+                store.close();
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: handleSessionStart commits lineage binding and child ACK atomically (rolls back ACK if binding throws)", () => {
+        const dir = tmpDir("bili-agy-codex-p2-atomic-ack-");
+        try {
+            const store = AntigravityStore.open(path.join(dir, "antigravity.db"));
+            try {
+                const slot = store.acquireHandoffSlot({
+                    handoffId: "hid-atomic-ack",
+                    lineageId: "lin-atomic-ack",
+                    generation: 1,
+                    parentConversationId: "parent-atomic",
+                });
+                store.updateHandoffState(slot.record.handoffId, {
+                    state: "CHILD_VERIFIED",
+                    childConversationId: "child-atomic",
+                });
+
+                const origEnsure = store.ensureConversation.bind(store);
+                store.ensureConversation = (() => {
+                    throw new Error("simulated binding failure");
+                }) as typeof store.ensureConversation;
+
+                assert.throws(
+                    () =>
+                        handleSessionStart(store, {
+                            conversationId: "child-atomic",
+                            rootConversationId: "child-atomic",
+                            lastUserInput: "bili-handoff:hid-atomic-ack",
+                        }),
+                    /simulated binding failure/,
+                );
+
+                // Journal must NOT be ACKed when binding failed.
+                const afterFail = store.getHandoffById("hid-atomic-ack")!;
+                assert.equal(afterFail.childAckedAt, null);
+                assert.equal(afterFail.state, "CHILD_VERIFIED");
+                assert.equal(store.getConversation("child-atomic"), null);
+
+                // Restore and verify atomic commit succeeds.
+                store.ensureConversation = origEnsure;
+                const okOut = handleSessionStart(store, {
+                    conversationId: "child-atomic",
+                    rootConversationId: "child-atomic",
+                    lastUserInput: "bili-handoff:hid-atomic-ack",
+                });
+                assert.ok(okOut.injectSteps?.[0]?.systemMessage?.systemMessage.includes("generation 2"));
+                const afterOk = store.getHandoffById("hid-atomic-ack")!;
+                assert.equal(afterOk.state, "CHILD_ACKED");
+                assert.ok(afterOk.childAckedAt !== null);
+                const boundChild = store.getConversation("child-atomic")!;
+                assert.equal(boundChild.lineageId, "lin-atomic-ack");
+                assert.equal(boundChild.generation, 2);
+            } finally {
+                store.close();
+            }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }

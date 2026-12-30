@@ -44,9 +44,16 @@ export function handleSessionStart(
     const model = input.modelName ?? input.model;
 
     if (handoffId) {
-        const journal = store.getHandoffById(handoffId);
-        const acked = journal ? store.recordChildAck(handoffId, conversationId) : null;
-        if (journal && acked) {
+        // Commit lineage binding and child ACK inside a single SQLite
+        // transaction so the archiver can never observe an ACK before the
+        // child conversation is bound to the lineage (Codex P2).
+        const bound = store.transaction(() => {
+            const journal = store.getHandoffById(handoffId);
+            if (!journal) return null;
+            // Verify ACK eligibility before binding (rejects parent or mismatched child).
+            if (journal.parentConversationId === conversationId) return null;
+            if (journal.childConversationId && journal.childConversationId !== conversationId) return null;
+
             const nextGen = journal.generation + 1;
             store.ensureConversation({
                 conversationId,
@@ -59,6 +66,15 @@ export function handleSessionStart(
                 model,
                 ...(model ? { contextWindow: estimateModelContextWindow(model) } : {}),
             });
+            const acked = store.recordChildAck(handoffId, conversationId);
+            if (!acked) {
+                throw new Error(`Unexpected child ACK rejection for handoff ${handoffId}`);
+            }
+            return { journal, nextGen };
+        });
+
+        if (bound) {
+            const { journal, nextGen } = bound;
             agyLog("info", `SessionStart bound child=${conversationId} to lineage=${journal.lineageId} gen=${nextGen} hid=${handoffId}`);
             return {
                 injectSteps: [

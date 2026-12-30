@@ -67,37 +67,38 @@ export function handlePreInvocation(
             ? input.invocationNum
             : 0;
 
-        // 1. Parent stop belt-and-braces (AC-7): never allow another model call
-        //    once a child conversation has been verified/acked for this parent.
-        const existingHandoff = store.getHandoffByParent(conversationId);
-        if (
-            existingHandoff &&
-            (existingHandoff.state === "CHILD_VERIFIED" ||
-                existingHandoff.state === "CHILD_ACKED" ||
-                existingHandoff.state === "ARCHIVING" ||
-                existingHandoff.state === "COMPLETE")
-        ) {
-            const childId = existingHandoff.childConversationId ?? "unknown";
-            const notice = `**billion-context:** Thread handed off cleanly to continuation conversation \`${childId}\` (gen ${existingHandoff.generation + 1}). Stopping parent run.`;
-            return {
-                terminationBehavior: "terminate",
-                injectSteps: [
-                    {
-                        systemMessage: {
-                            systemMessage: `[bili] Thread handed off cleanly to continuation conversation ${childId} (gen ${existingHandoff.generation + 1}). Stopping parent run.`,
-                            metadata: {
-                                user_markdown: notice,
+        // Atomically check parent stop-state, sync transcript, run kernel
+        // processTurn, and update metrics inside one BEGIN IMMEDIATE transaction
+        // so concurrent SessionStart/archiver updates cannot race past the
+        // termination check and sibling MCP compress calls cannot be clobbered.
+        return store.transaction(() => {
+            // 1. Parent stop belt-and-braces (AC-7): never allow another model call
+            //    once a child conversation has been verified/acked for this parent.
+            const existingHandoff = store.getHandoffByParent(conversationId);
+            if (
+                existingHandoff &&
+                (existingHandoff.state === "CHILD_VERIFIED" ||
+                    existingHandoff.state === "CHILD_ACKED" ||
+                    existingHandoff.state === "ARCHIVING" ||
+                    existingHandoff.state === "COMPLETE")
+            ) {
+                const childId = existingHandoff.childConversationId ?? "unknown";
+                const notice = `**billion-context:** Thread handed off cleanly to continuation conversation \`${childId}\` (gen ${existingHandoff.generation + 1}). Stopping parent run.`;
+                return {
+                    terminationBehavior: "terminate",
+                    injectSteps: [
+                        {
+                            systemMessage: {
+                                systemMessage: `[bili] Thread handed off cleanly to continuation conversation ${childId} (gen ${existingHandoff.generation + 1}). Stopping parent run.`,
+                                metadata: {
+                                    user_markdown: notice,
+                                },
                             },
                         },
-                    },
-                ],
-            };
-        }
+                    ],
+                };
+            }
 
-        // 2. Atomically sync transcript, run kernel processTurn, and update
-        // metrics inside one BEGIN IMMEDIATE transaction so concurrent MCP
-        // compress calls or sibling hooks cannot be clobbered by a stale snapshot.
-        return store.transaction(() => {
             const prevTokenCount = store.getConversation(conversationId)?.lastTokenCount ?? 0;
             const session = syncConversationSession(store, conversationId, cfg, {
                 rootConversationId: input.rootConversationId || conversationId,

@@ -197,6 +197,13 @@ export async function ensureAntigravitySqliteEngine(env: NodeJS.ProcessEnv = pro
     await sqliteBootstrapPromise;
 }
 
+/** Compute a deterministic offload ref derived from the full conversation ID
+ *  so conversations sharing an 8-character prefix never collide on PK (Codex P2). */
+export function formatOffloadRef(conversationId: string, stepIdx: number): string {
+    const hash = crypto.createHash("sha256").update(conversationId).digest("hex").slice(0, 12);
+    return `o${hash}-${stepIdx}`;
+}
+
 export class AntigravityStore {
     private readonly db: SqliteDatabase;
 
@@ -476,8 +483,15 @@ export class AntigravityStore {
             const existing = this.getOffloadByStep(params.conversationId, params.stepIdx);
             if (existing) return existing;
             const contentHash = this.putContent(params.originalText, params.originalTokens);
-            const convPrefix = params.conversationId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "conv";
-            const offloadRef = `o${convPrefix}-${params.stepIdx}`;
+            const baseRef = formatOffloadRef(params.conversationId, params.stepIdx);
+            let offloadRef = baseRef;
+            let suffix = 1;
+            while (this.getOffloadByRef(offloadRef)) {
+                offloadRef = `${baseRef}_${suffix++}`;
+            }
+            const stubText = offloadRef === baseRef
+                ? params.stubText
+                : params.stubText.replaceAll(baseRef, offloadRef);
             this.db.prepare(
                 `INSERT INTO agy_offload (
                     offload_ref, conversation_id, step_idx, tool_name, content_hash,
@@ -491,7 +505,7 @@ export class AntigravityStore {
                 contentHash,
                 params.originalTokens,
                 params.stubTokens,
-                params.stubText,
+                stubText,
                 params.sourcePath ?? null,
                 Date.now(),
             );

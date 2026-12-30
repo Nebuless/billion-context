@@ -67,6 +67,13 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
     const { store, session, handoffId, budgetTokens } = input;
     const conv = session.conversation;
     const nextGen = conv.generation + 1;
+    const markerLine = `bili-handoff:${handoffId}\n`;
+    const minMarkerTokens = defaultCountTokens(markerLine);
+    if (!Number.isFinite(budgetTokens) || budgetTokens < minMarkerTokens) {
+        throw new RangeError(
+            `seedBudgetTokens (${budgetTokens}) is smaller than the minimum (${minMarkerTokens}) required to preserve the handoff marker`,
+        );
+    }
 
     const header = [
         `# Continuation Handoff (billion-context · gen ${conv.generation} -> gen ${nextGen})`,
@@ -201,12 +208,13 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
     let seedTokens = defaultCountTokens(seedText);
     if (seedTokens > budgetTokens) {
         // Fixed sections themselves exceeded a small budgetTokens: progressively
-        // shed optional fixed sections, then strictly cap to budgetTokens.
+        // shed optional fixed sections while ALWAYS preserving the complete
+        // `bili-handoff:<id>` marker line intact (Codex P2).
         const candidates = [
             `${header}${objectivesSection}${footer}\n`,
             `${header}${footer}\n`,
             `${header}\n`,
-            `bili-handoff:${handoffId}\n`,
+            markerLine,
         ];
         let matched: string | null = null;
         for (const candidate of candidates) {
@@ -215,7 +223,7 @@ export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
                 break;
             }
         }
-        seedText = matched ?? (fitTextToTokenBudget(`bili-handoff:${handoffId}\n`, budgetTokens, "") ?? "");
+        seedText = matched ?? markerLine;
         seedTokens = defaultCountTokens(seedText);
     }
     const seedContentHash =

@@ -7,7 +7,7 @@ import path from "node:path";
 import { defaultCountTokens } from "acp-kernel";
 import { estimateModelContextWindow } from "./config.js";
 import { agyLog } from "./paths.js";
-import type { AntigravityStore } from "./store.js";
+import { formatOffloadRef, type AntigravityStore } from "./store.js";
 import type { AntigravityPluginConfig, HookOutput, HookToolCall, PostToolUseStdin } from "./types.js";
 
 const PROTECTED_TOOL_NAMES = new Set([
@@ -214,8 +214,7 @@ export function handlePostToolUse(
 
         const toolName = input.toolCall?.name?.trim() || "tool";
         const effectiveStepIdx = stepIdx >= 0 ? stepIdx : Math.floor(Date.now() % 1_000_000_000);
-        const convPrefix = conversationId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "conv";
-        const offloadRef = `o${convPrefix}-${effectiveStepIdx}`;
+        const offloadRef = formatOffloadRef(conversationId, effectiveStepIdx);
 
         const stubText = renderOffloadStub({
             offloadRef,

@@ -14,6 +14,7 @@ const DEFAULT_TRIGGER_TOKENS = 240_000;
 const DEFAULT_EMERGENCY_TOKENS = 300_000;
 const DEFAULT_ACK_TIMEOUT_MS = 60_000;
 const DEFAULT_SEED_BUDGET_TOKENS = 16_000;
+const MIN_SEED_BUDGET_TOKENS = 64;
 export const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 
 const VALID_MODES = new Set<HandoffMode>(["auto", "manual", "off", "auto-headless"]);
@@ -90,10 +91,11 @@ export function loadAntigravityConfig(env: NodeJS.ProcessEnv = process.env): Ant
         parsePositiveInt(env.BILI_AGY_HANDOFF_ACK_TIMEOUT_MS) ??
         parsePositiveInt(fileHandoff.ackTimeoutMs) ??
         DEFAULT_ACK_TIMEOUT_MS;
-    const seedBudgetTokens =
+    const rawSeedBudgetTokens =
         parsePositiveInt(env.BILI_AGY_HANDOFF_SEED_BUDGET_TOKENS) ??
         parsePositiveInt(fileHandoff.seedBudgetTokens) ??
         DEFAULT_SEED_BUDGET_TOKENS;
+    const seedBudgetTokens = Math.max(rawSeedBudgetTokens, MIN_SEED_BUDGET_TOKENS);
     const growthTokens =
         parsePositiveInt(env.BILI_AGY_NUDGE_GROWTH_TOKENS) ??
         parsePositiveInt(fileNudge.growthTokens);
