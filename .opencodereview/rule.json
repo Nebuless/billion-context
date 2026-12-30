@@ -1,0 +1,9 @@
+{
+  "rules": [
+    {
+      "path": "**/*",
+      "rule": "Verify correctness, error handling, edge cases, and backwards compatibility. Flag silent failures, unchecked external inputs, and untested behavioral changes.",
+      "merge_system_rule": true
+    }
+  ]
+}

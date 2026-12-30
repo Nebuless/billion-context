@@ -237,7 +237,7 @@ Env vars are a **scarce surface**: by default a new behavior knob becomes a conf
 | Rule | Enforcement |
 |------|-------------|
 | **NEVER force-push to `master`** | Under no circumstances (GitHub branch protection also blocks it). |
-| **NEVER merge PRs** | Human-only. If asked to merge, reply: "I can't merge PRs — AGENTS.md forbids Agents from merging. Please merge yourself: [PR URL]." |
+| **PR merge gate** | Every PR must pass code review through existing code review surfaces (e.g. `pr-lane` / `ocr delegate`, `code-review-graph`, GitHub review bots such as Codex Review) and have green CI checks. All findings rated **Critical, High, Medium, or Low** must be resolved and fixed before merge. Once CI is green and all Critical/High/Medium/Low findings are resolved, the PR is mergeable and agents may merge it. **Nitpicks and informational notes** do not block merge, but must be logged in [`docs/review-nits.md`](docs/review-nits.md) so they can be revisited later. |
 | **NEVER run `npm publish`** | CI handles it on release-PR merge. Never manually — incl. `NPM_ALLOW_DANGEROUS=1` or `npm pack` workarounds. If asked, reply: "I can't publish to npm — releases publish automatically via CI. See §5." |
 | **NEVER print the GitHub PAT** | Token stays in a shell variable only. |
 | **Branch naming** | `YYYY-MM-DD_short-title`; releases: `*_release-v*` (bili) / `*_release-kernel-v*` (kernel, §5) |
@@ -245,7 +245,7 @@ Env vars are a **scarce surface**: by default a new behavior knob becomes a conf
 | **NEVER cut a release without owner approval** | Release branches and release PRs are opened ONLY after the owner explicitly approves the release in-thread (「发版 vX」/「批准发布」). An Agent may **propose** a release but never pushes the branch or opens the PR itself. If asked, reply: "Releases need your go — approve in-thread and I'll cut the PR." (Owner rule 2026-10-12, #2910) |
 | **NEVER ship a broadcast-to-all announcement** | An announcement record visible to every machine unconditionally is strictly forbidden — owner confirmation + explicit blast radius + audience restriction required (§ Remote Announcements). (Owner rule 2026-11-13, #6508/#6509) |
 
-**Opening a PR** (no `gh` CLI): `git push origin HEAD` → token from `git credential fill` (shell var only, never print) → POST `/repos/ranxianglei/billion-context/pulls` with base `master`. Full token/curl recipe: [reference/git-pr.md](reference/git-pr.md). Merging stays human-only.
+**Opening a PR** (no `gh` CLI): `git push origin HEAD` → token from `git credential fill` (shell var only, never print) → POST `/repos/ranxianglei/billion-context/pulls` with base `master`. Full token/curl recipe: [reference/git-pr.md](reference/git-pr.md). Merging follows the **PR merge gate** above.
 
 **External contributors' PRs — fix directly, don't replace.** Fixes go out as **additive commits to the contributor's PR branch**, whoever authored it (owner rule 小问题直接修, 2026-10-01). What stays off-limits is REPLACING the contribution: no rebase-and-replace with an Agent-owned PR, no closing a still-mergeable contribution in favor of a new one (#1765) — the contributor's commits, diff and authorship stay in the merged history. A deleted head branch does NOT kill an open PR (GitHub freezes `refs/pull/N/head`; check `mergeable`/`mergeStateStatus` first), and `BEHIND` is not a blocker. Mechanics: [reference/git-pr.md](reference/git-pr.md).
 
@@ -348,20 +348,23 @@ Commit convention: `feat:` / `fix:` / `refactor:` / `test:` / `docs:` / `release
 
 ### 7.4 Auto-Merge Gate (this repo only)
 
-A bugfix may **auto-merge** only if ALL hold:
+Consistent with the **PR merge gate** in §4, agents may merge a PR in this repo once ALL hold:
 
-1. Single-module scoped fix; no architectural change.
-2. A regression test reproduces the original bug and now passes.
-3. Green **on the rebased head** (typecheck + build locally; full-suite green = the CI `test` lanes on the pushed head, §7.2).
-4. No change to: config schema, persistence format/version, wire protocol / message shape, or any change under `kernel/`.
-5. Pure `fix:` — no new capability surface (not feat/refactor).
-6. Clean diff: no unrelated changes, no mass whitespace/reformat, no generated or lock-file churn.
-7. References its issue via `Fixes #N`.
-8. Does NOT touch load-bearing infra: `src/update.ts`, release workflow, CI publish, `kernel/` (any facet), message-ref/id logic, or security (MITM/CA/credentials).
+1. **Code review complete** through existing code review surfaces (e.g. `pr-lane` / `ocr delegate`, `code-review-graph`, GitHub review bots such as Codex Review).
+2. **CI checks green on the rebased head** (typecheck + build locally; full-suite green = the CI `test` lanes on the pushed head, §7.2).
+3. **All Critical, High, Medium, and Low findings resolved and fixed** before merge.
+4. **Nitpicks and informational notes logged** in [`docs/review-nits.md`](docs/review-nits.md) (they do not block merge, but must be recorded so they can be revisited later).
+5. **Clean diff & PR hygiene:** no unrelated changes, no mass whitespace/reformat, and a closing reference (`Closes #N` / `Fixes #N` / `Resolves #N`) or `no-close-object: <reason>` per §7.1.
 
-**Must stay human** (any hit): wire/message-shape changes (both modes affected), config schema or persistence version, any `kernel/` change, `src/update.ts` (needs a no-op release first), identity/session-binding logic, feat/refactor/architecture, security-related, or any fallback/default-value change (a product decision).
+**Additional surface requirements (still apply alongside the §4 PR merge gate):**
 
-> **Scope note:** auto-merge applies to THIS repo only. Kernel changes (anything under `kernel/`, including its version bumps and releases) remain manual/human.
+- **`kernel/` changes** (Kernel Boundary): still require `kernel-change: <reason>`, prior owner approval issue (except the mechanical-bug exemption), `kernel/package.json` version bump, two-layer tests, and human-only review tier (never auto-merged without human review).
+- **Releases** (§5): cutting a release branch/PR still requires explicit owner approval; publishing runs automatically via CI only (never manual `npm publish`).
+- **`src/update.ts`** (§5): still requires a no-op validation release first before shipping updater changes.
+- **Remote announcements** (§4) and **config surface** (§3): still require explicit owner approval/confirmation per those sections.
+- **High-risk areas** (wire/message-shape changes affecting both modes, config schema or persistence version, identity/session-binding logic, security/MITM/CA/credentials, fallback/default-value changes): require extra scrutiny during review and targeted verification before closing findings.
+
+> **Scope note:** this gate applies to THIS repo only. Kernel changes (anything under `kernel/`, including its version bumps and releases) remain subject to the Kernel Boundary's human-only review tier.
 
 ### 7.5 Reviewer Focus — the "重灾区" (second-round zones)
 

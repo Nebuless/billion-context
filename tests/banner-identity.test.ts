@@ -73,7 +73,7 @@ test("banner carries pid + instance id and fires exactly once per listen", async
         }
         const banners = captured.filter((c) => c.msg.includes("listening on"));
         assert.equal(banners.length, 1, "one banner per successful listen");
-        assert.match(banners[0]!.msg, new RegExp(`^acp-proxy v[\\d.]+ \\(pid ${process.pid}, id [0-9a-f]{8}\\) listening on http://127\\.0\\.0\\.1:${port}`));
+        assert.match(banners[0]!.msg, new RegExp(`^acp-proxy v[\\d.]+(?:-[0-9A-Za-z.-]+)? \\(pid ${process.pid}, id [0-9a-f]{8}\\) listening on http://127\\.0\\.0\\.1:${port}`));
         assert.ok(banners[0]!.msg.includes("web UI:"), "rest of the banner line is unchanged");
     } finally {
         // best-effort close on EVERY path — an assertion failure above must not

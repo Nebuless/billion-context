@@ -109,7 +109,14 @@ export function buildVisibilityMarker(toolName: string, result: string): string 
         return `\n${icon} [ACP] acp_status result:\n${STATUS_REPORT_OPEN}\n${result.trim()}\n${STATUS_REPORT_CLOSE}\n`;
     }
 
-    const inner = (lines[0] ?? "").replace(/^\[/, "").replace(/\]$/, "").trim();
+    const raw = lines[0] ?? "";
+    const inner = (
+        raw.startsWith("[") && raw.endsWith("]")
+            ? raw.slice(1, -1)
+            : raw.replace(/^\[(.*)\]( folded at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})$/, "$1$2")
+                .replace(/^\[/, "")
+                .replace(/\]$/, "")
+    ).trim();
     return `\n${icon} [ACP] ${inner}\n`;
 }
 
@@ -1492,7 +1499,7 @@ export async function* runCompressLoop(
                 let sigIdx = 0;
                 for (const part of roundParts) {
                     if (part.kind === "reasoning") {
-                        if (part.text.length === 0 || (requiresThinkingSignature && part.signature.length === 0)) continue;
+                        if ((part.text.length === 0 && (ctx.protocol !== "google" || part.signature.length === 0)) || (requiresThinkingSignature && part.signature.length === 0)) continue;
                         reasoningIdx += 1;
                         const reasoningMsg: BiliMessage = {
                             id: reasoningIdx === 1 ? `acp_loop_r${round}_reasoning` : `acp_loop_r${round}_reasoning_${reasoningIdx}`,
@@ -1505,6 +1512,13 @@ export async function* runCompressLoop(
                             // re-emits it as a thinking block even when the
                             // upstream never signed (unsigned relay).
                             ...(ctx.protocol === "anthropic" ? { anthropicThinking: true } : {}),
+                            ...(ctx.protocol === "google" ? {
+                                rawGoogleParts: [{
+                                    text: part.text,
+                                    thought: true,
+                                    ...(part.signature.length > 0 ? { thoughtSignature: part.signature } : {}),
+                                }],
+                            } : {}),
                             ...(part.signature.length > 0
                                 ? ctx.protocol === "google"
                                     ? { googleThoughtSignature: part.signature }
@@ -1756,7 +1770,8 @@ export async function* runCompressLoop(
             if (reRequest && failedMutating.length > 0 && failedMutating.length === proxyResults.length) {
                 const sigs = failedMutating.map((pr) => failedCallSignature(pr.name, pr.arguments));
                 const stuck = sigs.every((s) => failedSigs.has(s));
-                const receiptable = !stuck && ctx.visibilityMarkers !== false && !threadContinue;
+                const googleWire = ctx.protocol === "google";
+                const receiptable = !stuck && (googleWire || (ctx.visibilityMarkers !== false && !threadContinue));
                 if (!receiptable) {
                     const why = stuck
                         ? "every failing signature already failed in an earlier round"
@@ -1767,34 +1782,42 @@ export async function* runCompressLoop(
                     return;
                 }
                 sigs.forEach((s) => failedSigs.add(s));
-                // Splice the retry body: strip THIS round's ephemeral failure
-                // frames (they must never reach upstream — #1548/#4186) and
-                // append the recovery receipt as a plain assistant message —
-                // bytes identical to what emitMarker already streamed to the
-                // client this round (same order, same dedup: seenMarkers holds
-                // exactly what went out). Falls through to the normal
-                // re-request path below.
-                const dropIds = new Set<string>();
-                for (const pr of failedMutating) {
-                    dropIds.add(`acp_loop_r${round}_asst_tc_${pr.callId}`);
-                    dropIds.add(`acp_loop_r${round}_tool_${pr.callId}`);
-                }
-                let kept = 0;
-                coreMessages.forEach((message) => {
-                    if (!dropIds.has(message.id)) coreMessages[kept++] = message;
-                });
-                coreMessages.length = kept;
-                if (streamedMarkers.length > 0) {
-                    ctx.log(`[acp-loop] round ${round}: failed-only mutating round; feeding the model a recovery receipt (${streamedMarkers.length} marker line(s)) and re-requesting (#5220)`);
-                    coreMessages.push({ id: `acp_loop_r${round}_rcpt`, role: "assistant", contentType: "text", text: streamedMarkers.join("") });
+                if (googleWire) {
+                    // Vertex/CloudCode rejects contents ending with role:"model"
+                    // (400 INVALID_ARGUMENT). Keep this round's functionCall +
+                    // functionResponse pair so the re-request ends on the user
+                    // tool-result turn with the full failure text.
+                    ctx.log(`[acp-loop] round ${round}: failed-only mutating round on google wire; keeping functionCall/functionResponse tool error for re-request instead of trailing model receipt`);
                 } else {
-                    // Every failure marker of this round was deduped against an
-                    // earlier round — the client saw nothing new, so a receipt
-                    // would be a zero-byte assistant frame (strict wires reject
-                    // empty text blocks). Skip it: the body degrades to history +
-                    // prose, stays cache-clean, and the signature breaker /
-                    // MAX_LOOP_ROUNDS bound any resulting ping-pong.
-                    ctx.log(`[acp-loop] round ${round}: failed-only mutating round; all markers deduped (nothing new reached the client), re-requesting without a receipt (#5220)`);
+                    // Splice the retry body: strip THIS round's ephemeral failure
+                    // frames (they must never reach upstream — #1548/#4186) and
+                    // append the recovery receipt as a plain assistant message —
+                    // bytes identical to what emitMarker already streamed to the
+                    // client this round (same order, same dedup: seenMarkers holds
+                    // exactly what went out). Falls through to the normal
+                    // re-request path below.
+                    const dropIds = new Set<string>();
+                    for (const pr of failedMutating) {
+                        dropIds.add(`acp_loop_r${round}_asst_tc_${pr.callId}`);
+                        dropIds.add(`acp_loop_r${round}_tool_${pr.callId}`);
+                    }
+                    let kept = 0;
+                    coreMessages.forEach((message) => {
+                        if (!dropIds.has(message.id)) coreMessages[kept++] = message;
+                    });
+                    coreMessages.length = kept;
+                    if (streamedMarkers.length > 0) {
+                        ctx.log(`[acp-loop] round ${round}: failed-only mutating round; feeding the model a recovery receipt (${streamedMarkers.length} marker line(s)) and re-requesting (#5220)`);
+                        coreMessages.push({ id: `acp_loop_r${round}_rcpt`, role: "assistant", contentType: "text", text: streamedMarkers.join("") });
+                    } else {
+                        // Every failure marker of this round was deduped against an
+                        // earlier round — the client saw nothing new, so a receipt
+                        // would be a zero-byte assistant frame (strict wires reject
+                        // empty text blocks). Skip it: the body degrades to history +
+                        // prose, stays cache-clean, and the signature breaker /
+                        // MAX_LOOP_ROUNDS bound any resulting ping-pong.
+                        ctx.log(`[acp-loop] round ${round}: failed-only mutating round; all markers deduped (nothing new reached the client), re-requesting without a receipt (#5220)`);
+                    }
                 }
             }
 

@@ -243,6 +243,12 @@ export const WIRE_RULES: readonly WireRule[] = [
         summary: "Gemini 3+ requires a thought signature on the first functionCall of each tool step in the current turn; parallel siblings may be unsigned",
         provenance: "Antigravity Cloud Code Assist returned INVALID_ARGUMENT after a fold retained an unsigned parallel sibling, ranxianglei/billion-context#6887. https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures",
     },
+    {
+        id: "WC-028",
+        wire: "google",
+        summary: 'Google/Vertex/CloudCode generateContent requests must not end with a role:"model" turn in contents',
+        provenance: 'Nebuless/billion-context#13 live production 400 INVALID_ARGUMENT on Antigravity CloudCode v1internal (claude-opus-5-5-high, 2026-12-30): a failed-only compress round spliced a trailing role:"assistant" (role:"model") recovery receipt onto contents and CloudCode rejected both the initial replay and degraded retry with 400 INVALID_ARGUMENT. Google/Vertex requires contents to end on a user turn (text or functionResponse).',
+    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -699,10 +705,19 @@ export function validateCodexResponsesWsCreate(body: unknown): string[] {
     return out;
 }
 
-/** WC-006, WC-018, WC-027 on a Gemini generateContent/streamGenerateContent body. */
+/** WC-006, WC-018, WC-027, WC-028 on a Gemini generateContent/streamGenerateContent body. */
 function validateGoogleBody(body: unknown, model?: string): string[] {
     const out: string[] = [];
     if (!isPlainObject(body)) return out;
+    // WC-028: Google/Vertex/CloudCode rejects requests whose contents end on a
+    // role:"model" turn with 400 INVALID_ARGUMENT (applies to both Gemini and
+    // Claude-on-Google v1internal targets).
+    if (Array.isArray(body.contents) && body.contents.length > 0) {
+        const last = body.contents[body.contents.length - 1];
+        if (isPlainObject(last) && last.role === "model") {
+            out.push(`WC-028 contents[${body.contents.length - 1}]: request contents must not end with role:"model" — Vertex/CloudCode rejects trailing model turns with 400 INVALID_ARGUMENT`);
+        }
+    }
     // WC-018: Vertex rejects a request whose user content carries plain
     // (unsigned, non-thought) text AFTER a functionResponse part — 400
     // "Requests ending with a model turn are not supported" (#3159). Runs

@@ -177,6 +177,10 @@ export const LIVE_FILES = [
     // children SIGKILL'd in t.after, so the zone band is irrelevant — the
     // entry is for the SPAWN_RE tripwire alone, like #5046/#4612.
     "tests/issue8167-lock-lifecycle.test.ts",
+    // Uses injected spawnSyncImpl/fetchImpl mocks and per-test mkdtemp dirs;
+    // binds no ports and spawns no real children — entry is for the SPAWN_RE
+    // tripwire alone (identifier `spawnSyncImpl`), safe under --test-concurrency.
+    "tests/doctor-antigravity.test.ts",
 ];
 
 /** Band width per live file: the zone ladder drifts +1 per EADDRINUSE retry;

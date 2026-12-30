@@ -295,7 +295,8 @@ test("WC-027 rejects unsigned leading Gemini calls, not unsigned parallel siblin
     const a = { functionCall: { name: "a", args: {} } };
     const b = { functionCall: { name: "b", args: {} } };
     const user = { role: "user", parts: [{ text: "Run both tools" }] };
-    const makeBody = (parts: unknown[]) => ({ contents: [user, { role: "model", parts }] });
+    const toolResult = { role: "user", parts: [{ functionResponse: { name: "b", response: { ok: true } } }] };
+    const makeBody = (parts: unknown[]) => ({ contents: [user, { role: "model", parts }, toolResult] });
     const issues = VALIDATORS.google(makeBody([b]), "gemini-4-neon");
     assert.equal(issues.length, 1);
     assert.match(issues[0], /WC-027/);
@@ -330,6 +331,33 @@ test("WC-027 rejects unsigned leading Gemini calls, not unsigned parallel siblin
         const body = { contents: [user, { role: "model", parts: [b] }, { role: "user", parts: [media] }] };
         assert.deepEqual(VALIDATORS.google(body, "gemini-4-neon"), []);
     }
+});
+
+test("WC-028 rejects Google/Vertex/CloudCode requests ending with role:model", () => {
+    const trailingModel = {
+        contents: [
+            { role: "user", parts: [{ text: "continue" }] },
+            { role: "model", parts: [{ text: "\n❌ [ACP] compress FAILED" }] },
+        ],
+    };
+    assert.match(VALIDATORS.google(trailingModel, "claude-opus-5-5-high")[0] ?? "", /WC-028/);
+    assert.match(VALIDATORS.google(trailingModel, "gemini-4-neon-high")[0] ?? "", /WC-028/);
+
+    // Negative controls: ending on user text or user functionResponse is valid.
+    assert.deepEqual(VALIDATORS.google({
+        contents: [
+            { role: "user", parts: [{ text: "hello" }] },
+            { role: "model", parts: [{ text: "hi" }] },
+            { role: "user", parts: [{ text: "next" }] },
+        ],
+    }, "claude-opus-5-5-high"), []);
+    assert.deepEqual(VALIDATORS.google({
+        contents: [
+            { role: "user", parts: [{ text: "compress" }] },
+            { role: "model", parts: [{ thought: true, text: "folding" }, { functionCall: { name: "compress", args: {} }, thoughtSignature: "sig" }] },
+            { role: "user", parts: [{ functionResponse: { name: "compress", response: { output: "[Compression FAILED]" } } }] },
+        ],
+    }, "claude-opus-5-5-high"), []);
 });
 
 function syntheticBody(wire: Wire, tool: unknown): Record<string, unknown> {
@@ -416,7 +444,10 @@ test("wire-contract ledger: every rule has a live enforcement clause", () => {
             { tools: [{ functionDeclarations: [{ name: "ok", parameters: { anyOf: [] } }] }] },
             // WC-018: the #3159 shape — plain text after a functionResponse part.
             { contents: [{ role: "user", parts: [{ functionResponse: { name: "add", response: {} } }, { text: "nudge" }] }] },
-            { contents: [{ role: "model", parts: [{ functionCall: { name: "tool" } }] }] },
+            // WC-027: unsigned leading functionCall in active Gemini 3+ tool step.
+            { contents: [{ role: "model", parts: [{ functionCall: { name: "tool" } }] }, { role: "user", parts: [{ functionResponse: { name: "tool", response: {} } }] }] },
+            // WC-028: trailing role:"model" turn rejected by Vertex/CloudCode.
+            { contents: [{ role: "user", parts: [{ text: "go" }] }, { role: "model", parts: [{ text: "trailing receipt" }] }] },
         ],
     };
     for (const rule of WIRE_RULES) {

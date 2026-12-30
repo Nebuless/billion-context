@@ -649,6 +649,7 @@ export function createGoogleAdapter(
                 const ps = (cands?.[0]?.content as { parts?: GooglePart[] } | undefined)?.parts;
                 if (!Array.isArray(ps)) return [];
                 return ps.filter((p): p is GooglePart & { thoughtSignature: string } => !!p && typeof p === "object" && p.functionCall === undefined
+                    && p.thought !== true
                     && (typeof p.text !== "string" || p.text.length === 0)
                     && typeof p.thoughtSignature === "string" && p.thoughtSignature.length > 0);
             };
@@ -841,22 +842,25 @@ export function createGoogleAdapter(
                         });
                         continue;
                     }
-                    if (typeof part.text !== "string" || part.text.length === 0) continue;
                     if (part.thought === true) {
+                        const thoughtText = typeof part.text === "string" ? part.text : "";
+                        const thoughtSig = typeof part.thoughtSignature === "string" && part.thoughtSignature.length > 0
+                            ? part.thoughtSignature
+                            : undefined;
+                        if (thoughtText.length === 0 && thoughtSig === undefined) continue;
                         sawReasoning = true;
                         // #1960: thought parts replay VERBATIM — never filtered
                         // (thoughtSignature is verified byte-for-byte; see the
                         // makeFilter note above).
                         partEvents.push({
                             kind: "reasoning",
-                            delta: part.text,
+                            delta: thoughtText,
                             rawHandled: true,
-                            ...(typeof part.thoughtSignature === "string" && part.thoughtSignature.length > 0
-                                ? { signature: part.thoughtSignature }
-                                : {}),
+                            ...(thoughtSig ? { signature: thoughtSig, blockEnd: true } : {}),
                         });
                         continue;
                     }
+                    if (typeof part.text !== "string" || part.text.length === 0) continue;
                     // A signature may belong to ordinary text, without thought:true.
                     // Preserve its bytes and part boundary on both replay paths.
                     const signed = typeof part.thoughtSignature === "string" && part.thoughtSignature.length > 0;
@@ -937,9 +941,9 @@ export function createGoogleAdapter(
                         // the prose on the wire.
                         const finishChunk = parts.length > 0 ? sseFrame(cloneChunk(parsed, { parts: [] })) : rawBuf;
                         yield { kind: "meta", chunk: finishChunk } as ParsedStreamEvent;
-                        yield { kind: "done", finishReason, suppressCompletion: true, ...(truncated ? { truncated: true } : {}) } as ParsedStreamEvent;
+                        yield { kind: "done", finishReason, suppressCompletion: true, thinking: sawReasoning, ...(truncated ? { truncated: true } : {}) } as ParsedStreamEvent;
                     } else {
-                        yield { kind: "done", finishReason, ...(truncated ? { truncated: true } : {}) } as ParsedStreamEvent;
+                        yield { kind: "done", finishReason, thinking: sawReasoning, ...(truncated ? { truncated: true } : {}) } as ParsedStreamEvent;
                     }
                 }
                 // #7416: the turn bled — stop reading the upstream here; the
@@ -962,7 +966,7 @@ export function createGoogleAdapter(
                 maybeWarnDegenerate("STOP");
                 maybeSummarizeStrips();
                 loggerLog("warn", "[tag-echo] turn-bleed: truncated response at hallucinated user turn");
-                yield { kind: "done", finishReason: "STOP" } as ParsedStreamEvent;
+                yield { kind: "done", finishReason: "STOP", thinking: sawReasoning } as ParsedStreamEvent;
             }
             // A stream that died mid-flight still has to hand the client the
             // usage it reported, and a held-back filter tail must not be lost.

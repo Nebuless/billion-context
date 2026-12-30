@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "thresholds": {
+    "base": [
+      0,
+      20
+    ],
+    "plus": [
+      21,
+      40
+    ],
+    "plus-plus": [
+      41,
+      60
+    ],
+    "max": [
+      61,
+      80
+    ],
+    "ultra": [
+      81,
+      100
+    ]
+  },
+  "ignore_globs": [
+    "*.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "go.sum",
+    "Cargo.lock",
+    "poetry.lock",
+    "uv.lock",
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    ".code-review-graph/**"
+  ],
+  "test_globs": [
+    "*_test.*",
+    "*.test.*",
+    "*.spec.*",
+    "test_*.*",
+    "**/test_*.*",
+    "test-*.*",
+    "**/test-*.*",
+    "tests/**",
+    "**/tests/**",
+    "__tests__/**",
+    "**/__tests__/**",
+    "spec/**"
+  ],
+  "ui_globs": [
+    "*.tsx",
+    "*.jsx",
+    "*.vue",
+    "*.svelte",
+    "*.css",
+    "*.scss",
+    "*.html",
+    "*.qml",
+    "components/**",
+    "**/components/**",
+    "pages/**",
+    "views/**",
+    "frontend/**",
+    "web/**"
+  ],
+  "path_rules": [
+    {
+      "glob": "**/auth/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "authentication/authorization boundary"
+    },
+    {
+      "glob": "auth/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "authentication/authorization boundary"
+    },
+    {
+      "glob": "**/security/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "security-critical component"
+    },
+    {
+      "glob": "security/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "security-critical component"
+    },
+    {
+      "glob": "**/billing/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "billing/payments path"
+    },
+    {
+      "glob": "**/payments/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "billing/payments path"
+    },
+    {
+      "glob": "**/migrations/**",
+      "weight": 32,
+      "min_level": "max",
+      "reason": "database schema migration"
+    },
+    {
+      "glob": "migrations/**",
+      "weight": 32,
+      "min_level": "max",
+      "reason": "database schema migration"
+    },
+    {
+      "glob": "**/crypto/**",
+      "weight": 35,
+      "min_level": "max",
+      "reason": "cryptographic logic"
+    },
+    {
+      "glob": "**/infra/**",
+      "weight": 28,
+      "min_level": "plus-plus",
+      "reason": "infrastructure/deployment config"
+    },
+    {
+      "glob": ".github/workflows/**",
+      "weight": 24,
+      "min_level": "plus",
+      "reason": "CI/CD workflow"
+    },
+    {
+      "glob": "**/api/**",
+      "weight": 22,
+      "reason": "API surface"
+    },
+    {
+      "glob": "api/**",
+      "weight": 22,
+      "reason": "API surface"
+    },
+    {
+      "glob": "**/core/**",
+      "weight": 24,
+      "reason": "core domain logic"
+    },
+    {
+      "glob": "internal/**",
+      "weight": 18,
+      "reason": "internal application logic"
+    },
+    {
+      "glob": "src/**",
+      "weight": 15,
+      "reason": "application source"
+    },
+    {
+      "glob": "pkg/**",
+      "weight": 20,
+      "reason": "shared library package"
+    },
+    {
+      "glob": "lib/**",
+      "weight": 20,
+      "reason": "shared library package"
+    },
+    {
+      "glob": "scripts/**",
+      "weight": 12,
+      "reason": "automation script"
+    },
+    {
+      "glob": "docs/**",
+      "weight": 4,
+      "reason": "documentation"
+    },
+    {
+      "glob": "*.md",
+      "weight": 4,
+      "reason": "markdown documentation"
+    }
+  ]
+}

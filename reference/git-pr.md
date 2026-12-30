@@ -1,8 +1,8 @@
 # Git / PR Reference
 
 > **Not auto-loaded.** On-demand mechanics pulled out of `AGENTS.md` §4 to keep the
-> auto-loaded spec lean. The prohibitions (never force-push/merge/publish/print-PAT,
-> branch naming, version discipline) stay in [`AGENTS.md` §4](../AGENTS.md#4-git-safety-rules-mandatory);
+> auto-loaded spec lean. The git safety rules and PR merge gate (never force-push/publish/print-PAT,
+> review-gated merge policy, branch naming, version discipline) stay in [`AGENTS.md` §4](../AGENTS.md#4-git-safety-rules-mandatory);
 > this file holds the exact "open a PR without `gh`" recipe and the external-contributor
 > / post-merge-supplement mechanics.
 
@@ -43,7 +43,10 @@ A successful response contains `"state": "open"` and the `html_url` to post back
 issue; `-f` makes API errors (401/422) fail loudly instead of exiting 0 with an error JSON
 body. The credential helper is non-interactive — it either serves the token or fails, so if
 `git push` worked, the token extraction works. Never print the token; keep it in the variable
-only. Merging the PR stays human-only (`AGENTS.md` §4).
+only. Once CI is green and code review findings satisfy the **PR merge gate** in
+[`AGENTS.md` §4](../AGENTS.md#4-git-safety-rules-mandatory) (all Critical/High/Medium/Low
+findings resolved; nitpicks/informational notes logged in
+[`docs/review-nits.md`](../docs/review-nits.md)), the PR is mergeable and agents may merge it.
 
 ## External Contributors' PRs — Fix Directly, Don't Replace
 
