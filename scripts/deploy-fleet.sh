@@ -212,7 +212,7 @@ try:
     os.kill(pid, signal.SIGTERM)
 except ProcessLookupError:
     pass
-stop_polls = max(1, int(os.environ.get("BILI_DEPLOY_STOP_POLLS", "30")))
+stop_polls = max(1, int(sys.argv[3])) if len(sys.argv) > 3 else 1150
 still_alive = False
 for _ in range(stop_polls):
     try:
@@ -237,7 +237,7 @@ elif not launcher_owned:
 with open(os.devnull, "rb") as devnull_r, open(os.devnull, "wb") as devnull_w:
     subprocess.Popen([bili_bin, "start", *args], env=spawn_env, stdin=devnull_r, stdout=devnull_w, stderr=devnull_w, start_new_session=True)
 url = f"{origin}/__bili/health"
-health_polls = max(1, int(os.environ.get("BILI_DEPLOY_HEALTH_POLLS", "25")))
+health_polls = max(1, int(sys.argv[4])) if len(sys.argv) > 4 else 25
 healthy = False
 for _ in range(health_polls):
     try:

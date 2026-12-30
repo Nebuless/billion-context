@@ -78,15 +78,20 @@ async function startMockHealthServer(
     return { server, origin: `http://127.0.0.1:${addr.port}` };
 }
 
+const POSIX_SKIP = process.platform === "win32"
+    ? "scripts/deploy-fleet.sh restart fixtures require POSIX (shebang + SIGTERM)"
+    : false;
+
 function runRestartScript(
     pySrc: string,
     fakeBili: string,
     snapPath: string,
-    extraEnv: Record<string, string> = {},
+    stopPolls = 5,
+    healthPolls = 5,
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
-        const child = spawn("python3", ["-", fakeBili, snapPath], {
-            env: { ...process.env, BILI_DEPLOY_STOP_POLLS: "5", BILI_DEPLOY_HEALTH_POLLS: "5", ...extraEnv },
+        const child = spawn("python3", ["-", fakeBili, snapPath, String(stopPolls), String(healthPolls)], {
+            env: { ...process.env },
             stdio: ["pipe", "pipe", "pipe"],
         });
         let stdout = "";
@@ -129,7 +134,7 @@ test("deploy-fleet.sh writes snapshot to a mode-0600 file and resolves instance-
     assert.ok(src.includes("ACP_PORT"), "falls back to ACP_PORT / BILI_PORT");
 });
 
-test("restart gate (non-triggering): refreshes watchers before stop, preserves lane + secret env, re-registers extra watchers, and unlinks snap", async (t) => {
+test("restart gate (non-triggering): refreshes watchers before stop, preserves lane + secret env, re-registers extra watchers, and unlinks snap", { skip: POSIX_SKIP }, async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-deploy-ok-"));
     const recordPath = path.join(tmpDir, "spawned.json");
     const fakeBili = makeFakeBili(tmpDir, recordPath);
@@ -184,7 +189,7 @@ test("restart gate (non-triggering): refreshes watchers before stop, preserves l
     assert.deepEqual(registered, [watcher2.pid!], "watcher attached during npm install was refreshed and re-registered");
 });
 
-test("restart gate (triggering): failed health probe aborts destructive restart without killing daemon or spawning replacement", async (t) => {
+test("restart gate (triggering): failed health probe aborts destructive restart without killing daemon or spawning replacement", { skip: POSIX_SKIP }, async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-deploy-failprobe-"));
     const recordPath = path.join(tmpDir, "spawned.json");
     const fakeBili = makeFakeBili(tmpDir, recordPath);
@@ -213,7 +218,7 @@ test("restart gate (triggering): failed health probe aborts destructive restart 
     assert.equal(fs.existsSync(recordPath), false, "no replacement daemon was spawned");
 });
 
-test("restart gate (triggering): ownerless launcher daemon with healthy empty watcher set is stopped and not respawned", async (t) => {
+test("restart gate (triggering): ownerless launcher daemon with healthy empty watcher set is stopped and not respawned", { skip: POSIX_SKIP }, async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-deploy-ownerless-"));
     const recordPath = path.join(tmpDir, "spawned.json");
     const fakeBili = makeFakeBili(tmpDir, recordPath);
@@ -250,7 +255,7 @@ test("restart gate (triggering): ownerless launcher daemon with healthy empty wa
     assert.equal(fs.existsSync(recordPath), false, "no orphaned replacement was spawned");
 });
 
-test("restart gate (triggering): daemon that ignores SIGTERM fails loudly without spawning a second writer", async (t) => {
+test("restart gate (triggering): daemon that ignores SIGTERM fails loudly without spawning a second writer", { skip: POSIX_SKIP }, async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bili-deploy-stubborn-"));
     const recordPath = path.join(tmpDir, "spawned.json");
     const fakeBili = makeFakeBili(tmpDir, recordPath);
