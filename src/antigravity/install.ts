@@ -1,0 +1,270 @@
+// Antigravity native plugin installer, uninstaller, and status/doctor inspector (AC-12).
+// Single-writer contract (KDD #6): only `bili plugin install antigravity` writes
+// ~/.gemini/config/plugins/billion-context/ and toggles plugins["billion-context"]
+// in ~/.gemini/config/config.json.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import {
+    resolveAgyDataDir,
+    resolveAgyDbPath,
+    resolveAgyPluginInstallDir,
+    resolveBiliPackageRoot,
+    resolveBiliPackageVersion,
+    resolveGeminiConfigFile,
+} from "./paths.js";
+import { generateAntigravityPluginBundle } from "./plugin-bundle.js";
+
+interface AntigravityInstallOptions {
+    env?: NodeJS.ProcessEnv;
+    packageRoot?: string;
+    nodeExecPath?: string;
+    /** Skip invoking `agy plugin validate --strict` (e.g. in unit tests without agy). */
+    skipValidate?: boolean;
+}
+
+interface AntigravityInstallResult {
+    ok: boolean;
+    pluginDir: string;
+    configPath: string;
+    version: string;
+    validated: boolean;
+    validationOutput?: string;
+    message: string;
+}
+
+export interface AntigravityPluginStatus {
+    installed: boolean;
+    enabledInConfig: boolean;
+    pluginDir: string;
+    configPath: string;
+    installedVersion: string | null;
+    currentVersion: string;
+    outdated: boolean;
+    dbPath: string;
+    dbExists: boolean;
+    dataDir: string;
+    distReady: boolean;
+    missingDistFiles: string[];
+    agyBinaryFound: boolean;
+}
+
+function readJsonObject(filePath: string): Record<string, unknown> {
+    if (!fs.existsSync(filePath)) return {};
+    try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as Record<string, unknown>)
+            : {};
+    } catch {
+        return {};
+    }
+}
+
+function writeJsonAtomicWithBackup(filePath: string, obj: Record<string, unknown>): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (fs.existsSync(filePath)) {
+        const backupPath = `${filePath}.bili.bak`;
+        try {
+            fs.copyFileSync(filePath, backupPath);
+        } catch {
+            // Best-effort backup.
+        }
+    }
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
+    fs.renameSync(tmp, filePath);
+}
+
+function enablePluginInGeminiConfig(configPath: string, pluginDir: string): void {
+    const cfg = readJsonObject(configPath);
+    const plugins =
+        cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
+            ? { ...(cfg.plugins as Record<string, unknown>) }
+            : {};
+    const existing =
+        plugins["billion-context"] &&
+        typeof plugins["billion-context"] === "object" &&
+        !Array.isArray(plugins["billion-context"])
+            ? { ...(plugins["billion-context"] as Record<string, unknown>) }
+            : {};
+
+    plugins["billion-context"] = {
+        ...existing,
+        enabled: true,
+        installProvenance: {
+            installedAt: new Date().toISOString(),
+            installedBy: "billion-context",
+        },
+        installedFrom: {
+            localPath: pluginDir,
+        },
+    };
+    cfg.plugins = plugins;
+    writeJsonAtomicWithBackup(configPath, cfg);
+}
+
+function disableAndRemovePluginFromGeminiConfig(configPath: string): boolean {
+    if (!fs.existsSync(configPath)) return false;
+    const cfg = readJsonObject(configPath);
+    if (!cfg.plugins || typeof cfg.plugins !== "object" || Array.isArray(cfg.plugins)) {
+        return false;
+    }
+    const plugins = { ...(cfg.plugins as Record<string, unknown>) };
+    if (!("billion-context" in plugins)) return false;
+    delete plugins["billion-context"];
+    cfg.plugins = plugins;
+    writeJsonAtomicWithBackup(configPath, cfg);
+    return true;
+}
+
+function findAgyBinary(): string | null {
+    const candidates = [
+        path.join(process.env.HOME ?? "", ".local", "bin", "agy"),
+        "agy",
+    ];
+    for (const candidate of candidates) {
+        try {
+            execFileSync(candidate, ["--version"], { stdio: "ignore", timeout: 3000 });
+            return candidate;
+        } catch {
+            // Try next.
+        }
+    }
+    return null;
+}
+
+export function installAntigravityPlugin(opts: AntigravityInstallOptions = {}): AntigravityInstallResult {
+    const env = opts.env ?? process.env;
+    const pluginDir = resolveAgyPluginInstallDir(env);
+    const configPath = resolveGeminiConfigFile(env);
+
+    const manifest = generateAntigravityPluginBundle({
+        targetDir: pluginDir,
+        packageRoot: opts.packageRoot,
+        nodeExecPath: opts.nodeExecPath,
+    });
+
+    enablePluginInGeminiConfig(configPath, pluginDir);
+
+    let validated = false;
+    let validationOutput: string | undefined;
+    if (!opts.skipValidate) {
+        const agyBin = findAgyBinary();
+        if (agyBin) {
+            try {
+                validationOutput = execFileSync(agyBin, ["plugin", "validate", "--strict", pluginDir], {
+                    encoding: "utf8",
+                    timeout: 10_000,
+                }).trim();
+                validated = true;
+            } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                return {
+                    ok: false,
+                    pluginDir,
+                    configPath,
+                    version: manifest.version,
+                    validated: false,
+                    validationOutput: detail,
+                    message: `Plugin bundle written to ${pluginDir}, but 'agy plugin validate --strict' failed: ${detail}`,
+                };
+            }
+        }
+    }
+
+    return {
+        ok: true,
+        pluginDir,
+        configPath,
+        version: manifest.version,
+        validated,
+        validationOutput,
+        message:
+            `Installed Antigravity native plugin v${manifest.version} at ${pluginDir}` +
+            (validated ? " (validated with agy plugin validate --strict)" : "") +
+            ` and enabled in ${configPath}.`,
+    };
+}
+
+export function removeAntigravityPlugin(opts: { env?: NodeJS.ProcessEnv } = {}): {
+    removed: boolean;
+    pluginDir: string;
+    configPath: string;
+    message: string;
+} {
+    const env = opts.env ?? process.env;
+    const pluginDir = resolveAgyPluginInstallDir(env);
+    const configPath = resolveGeminiConfigFile(env);
+
+    let dirRemoved = false;
+    if (fs.existsSync(pluginDir)) {
+        fs.rmSync(pluginDir, { recursive: true, force: true });
+        dirRemoved = true;
+    }
+    const cfgRemoved = disableAndRemovePluginFromGeminiConfig(configPath);
+    const removed = dirRemoved || cfgRemoved;
+    return {
+        removed,
+        pluginDir,
+        configPath,
+        message: removed
+            ? `Removed Antigravity native plugin from ${pluginDir} and updated ${configPath}.`
+            : `Antigravity native plugin was not installed at ${pluginDir}.`,
+    };
+}
+
+export function inspectAntigravityPluginStatus(opts: {
+    env?: NodeJS.ProcessEnv;
+    packageRoot?: string;
+} = {}): AntigravityPluginStatus {
+    const env = opts.env ?? process.env;
+    const packageRoot = opts.packageRoot ?? resolveBiliPackageRoot();
+    const currentVersion = resolveBiliPackageVersion(packageRoot);
+    const pluginDir = resolveAgyPluginInstallDir(env);
+    const configPath = resolveGeminiConfigFile(env);
+    const dataDir = resolveAgyDataDir(env);
+    const dbPath = resolveAgyDbPath(env);
+
+    const manifestPath = path.join(pluginDir, "plugin.json");
+    const installed = fs.existsSync(manifestPath);
+    let installedVersion: string | null = null;
+    if (installed) {
+        const parsed = readJsonObject(manifestPath);
+        if (typeof parsed.version === "string") {
+            installedVersion = parsed.version;
+        }
+    }
+
+    const cfg = readJsonObject(configPath);
+    const plugins =
+        cfg.plugins && typeof cfg.plugins === "object" && !Array.isArray(cfg.plugins)
+            ? (cfg.plugins as Record<string, unknown>)
+            : {};
+    const entry = plugins["billion-context"] as Record<string, unknown> | undefined;
+    const enabledInConfig = Boolean(entry && entry.enabled === true);
+
+    const requiredDist = [
+        path.join(packageRoot, "dist", "antigravity-hook.js"),
+        path.join(packageRoot, "dist", "antigravity-mcp.js"),
+        path.join(packageRoot, "dist", "antigravity-handoff.js"),
+    ];
+    const missingDistFiles = requiredDist.filter((p) => !fs.existsSync(p));
+
+    return {
+        installed,
+        enabledInConfig,
+        pluginDir,
+        configPath,
+        installedVersion,
+        currentVersion,
+        outdated: Boolean(installed && installedVersion && installedVersion !== currentVersion),
+        dbPath,
+        dbExists: fs.existsSync(dbPath),
+        dataDir,
+        distReady: missingDistFiles.length === 0,
+        missingDistFiles,
+        agyBinaryFound: findAgyBinary() !== null,
+    };
+}

@@ -1,0 +1,132 @@
+// Handoff continuation seed renderer.
+// Produces a compact, self-contained continuation prompt containing:
+//   - lineage header + recall instructions
+//   - open user objectives
+//   - kernel block summaries (newest first, budgeted within seedBudgetTokens)
+//   - recent uncompressed tail digest (offload refs instead of raw payloads)
+//   - workspace facts
+//   - seed marker `bili-handoff:<handoffId>` recognized by child SessionStart hook.
+
+import { defaultCountTokens } from "acp-kernel";
+import type { LoadedSession } from "../engine.js";
+import type { AntigravityStore } from "../store.js";
+
+interface RenderSeedInput {
+    store: AntigravityStore;
+    session: LoadedSession;
+    handoffId: string;
+    budgetTokens: number;
+    cwd?: string;
+    workspacePaths?: string[];
+}
+
+interface RenderedSeed {
+    seedText: string;
+    seedContentHash: string;
+    seedTokens: number;
+}
+
+export function renderHandoffSeed(input: RenderSeedInput): RenderedSeed {
+    const { store, session, handoffId, budgetTokens } = input;
+    const conv = session.conversation;
+    const nextGen = conv.generation + 1;
+
+    const header = [
+        `# Continuation Handoff (billion-context · gen ${conv.generation} -> gen ${nextGen})`,
+        ``,
+        `bili-handoff:${handoffId}`,
+        `Lineage: ${conv.lineageId}`,
+        `Parent conversation: ${conv.conversationId}`,
+        `Recall prior context at any time with:`,
+        `- \`search_context({ query: "...", scope: "lineage" })\` — search all blocks, messages & offloads across generations`,
+        `- \`decompress({ ref: "g${conv.generation}:b1" })\` or \`decompress({ ref: "o..." })\` — restore lossless originals`,
+    ].join("\n");
+
+    const workspaceLines: string[] = [];
+    if (input.cwd) workspaceLines.push(`- cwd: \`${input.cwd}\``);
+    if (input.workspacePaths && input.workspacePaths.length > 0) {
+        workspaceLines.push(`- workspaces: ${input.workspacePaths.map((p) => `\`${p}\``).join(", ")}`);
+    }
+    const workspaceSection =
+        workspaceLines.length > 0 ? `\n## Workspace\n${workspaceLines.join("\n")}` : "";
+
+    // Extract recent user objectives (last 3 non-bili user messages).
+    const userMsgs = session.messages.filter(
+        (m) =>
+            m.role === "user" &&
+            m.contentType === "text" &&
+            typeof m.text === "string" &&
+            m.text.trim().length > 0 &&
+            !m.text.startsWith("[bili]"),
+    );
+    const recentObjectives = userMsgs.slice(-3).map((m) => {
+        const ref = session.state.messageRefs.byRaw[m.id] ?? m.id;
+        const snippet = (m.text ?? "").trim().slice(0, 600);
+        return `- (g${conv.generation}:${ref}) ${snippet}`;
+    });
+    const objectivesSection =
+        recentObjectives.length > 0
+            ? `\n## Open Objectives (from parent gen ${conv.generation})\n${recentObjectives.join("\n")}`
+            : "";
+
+    // Budget remaining tokens for block summaries + tail digest.
+    const fixedText = `${header}${workspaceSection}${objectivesSection}`;
+    const fixedTokens = defaultCountTokens(fixedText);
+    const remainingBudget = Math.max(1000, budgetTokens - fixedTokens);
+    const summaryBudget = Math.floor(remainingBudget * 0.65);
+    const tailBudget = remainingBudget - summaryBudget;
+
+    // Active kernel block summaries (newest first, then re-ordered chronologically).
+    const activeBlocks = session.state.blocks
+        .filter((b) => b.active && !b.retired)
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+    const pickedBlocks: string[] = [];
+    let usedSummaryTokens = 0;
+    for (const b of activeBlocks) {
+        const entry = `### g${conv.generation}:${b.blockId} (T${b.tier}${b.topic ? ` · ${b.topic}` : ""})\n${b.summary.trim()}`;
+        const t = defaultCountTokens(entry);
+        if (usedSummaryTokens + t > summaryBudget && pickedBlocks.length > 0) break;
+        pickedBlocks.push(entry);
+        usedSummaryTokens += t;
+    }
+    pickedBlocks.reverse();
+    const summariesSection =
+        pickedBlocks.length > 0
+            ? `\n## Compressed Memory Blocks (${pickedBlocks.length} of ${activeBlocks.length})\n${pickedBlocks.join("\n\n")}`
+            : "";
+
+    // Recent uncompressed tail digest (last messages not covered by active blocks).
+    const coveredIds = new Set<string>();
+    for (const b of activeBlocks) {
+        for (const id of b.effectiveMessageIds) coveredIds.add(id);
+    }
+    const uncovered = session.messages.filter((m) => !coveredIds.has(m.id));
+    const tailEntries: string[] = [];
+    let usedTailTokens = 0;
+    for (let i = uncovered.length - 1; i >= 0; i--) {
+        const m = uncovered[i]!;
+        const ref = session.state.messageRefs.byRaw[m.id] ?? m.id;
+        const body = (m.text ?? "").trim();
+        if (!body) continue;
+        const clipped = body.length > 800 ? `${body.slice(0, 600)}\n... [truncated; use decompress({ ref: "g${conv.generation}:${ref}" })]` : body;
+        const entry = `- [g${conv.generation}:${ref} ${m.role}/${m.contentType}${m.toolName ? `:${m.toolName}` : ""}] ${clipped}`;
+        const t = defaultCountTokens(entry);
+        if (usedTailTokens + t > tailBudget && tailEntries.length > 0) break;
+        tailEntries.push(entry);
+        usedTailTokens += t;
+    }
+    tailEntries.reverse();
+    const tailSection =
+        tailEntries.length > 0
+            ? `\n## Recent Uncompressed Tail (${tailEntries.length} messages)\n${tailEntries.join("\n")}`
+            : "";
+
+    const footer = `\n---\nContinue the task seamlessly from the state above. Do not ask the user to re-explain completed work; use \`search_context({ scope: "lineage" })\` or \`decompress\` if you need exact prior details.`;
+
+    const seedText = `${fixedText}${summariesSection}${tailSection}${footer}\n`;
+    const seedTokens = defaultCountTokens(seedText);
+    const seedContentHash = store.putContent(seedText, seedTokens);
+
+    return { seedText, seedContentHash, seedTokens };
+}
