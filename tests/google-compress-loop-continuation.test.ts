@@ -419,6 +419,59 @@ test("google parseStream: empty-text thought:true chunk with thoughtSignature at
     });
 });
 
+test("google compress loop: independently signed thought parts (incl. trailing empty signed thought) keep separate boundaries and never concatenate signatures", async () => {
+    const { core, config, session, initialContents, flat, turn } = makeConversation();
+
+    const round1Sse =
+        sse({ candidates: [{ content: { role: "model", parts: [{ thought: true, text: "first signed thought", thoughtSignature: "sig-A" }] }, index: 0 }] }) +
+        sse({ candidates: [{ content: { role: "model", parts: [{ thought: true, text: "", thoughtSignature: "sig-B" }] }, index: 0 }] }) +
+        sse({ candidates: [{ content: { role: "model", parts: [{ functionCall: { id: "call_st2", name: "acp_status", args: {} } }] }, index: 0 }] }) +
+        sse({ candidates: [{ content: { role: "model", parts: [] }, finishReason: "STOP", index: 0 }] });
+
+    let capturedBody: { contents?: GoogleContent[] } | undefined;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as { contents?: GoogleContent[] };
+        return new Response(
+            sse({ candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP", index: 0 }] }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+    }) as typeof fetch;
+
+    try {
+        const reqBody: Record<string, unknown> = { contents: initialContents };
+        for await (const _ of runCompressLoop(
+            new Response(round1Sse, { status: 200 }).body!,
+            {
+                core,
+                config,
+                messages: turn.messages,
+                compressMessages: flat.msgs,
+                session,
+                protocol: "google",
+                log: () => {},
+            },
+            reqBody,
+            { url: "http://127.0.0.1:1/v1internal:streamGenerateContent?alt=sse", model: "claude-opus-5-5-high", headers: {} },
+            createGoogleAdapter(reqBody, undefined, undefined, "claude-opus-5-5-high"),
+            "system prompt",
+        )) {
+            // drain
+        }
+    } finally {
+        globalThis.fetch = origFetch;
+    }
+
+    assert.ok(capturedBody, "round 2 re-request captured");
+    assert.deepEqual(VALIDATORS.google(capturedBody, "claude-opus-5-5-high"), []);
+    const modelTurn = (capturedBody.contents ?? []).slice(-2, -1)[0];
+    const thoughtParts = (modelTurn?.parts ?? []).filter((p) => p.thought === true);
+    assert.deepEqual(thoughtParts, [
+        { text: "first signed thought", thought: true, thoughtSignature: "sig-A" },
+        { text: "", thought: true, thoughtSignature: "sig-B" },
+    ]);
+});
+
 test("google adapter: done.thinking enables #732 degenerate-turn retry on thinking-only round 2 and stays off when no thinking occurred", async () => {
     const { core, config, session, initialContents, flat, turn } = makeConversation();
 

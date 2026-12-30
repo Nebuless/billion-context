@@ -856,7 +856,7 @@ export function createGoogleAdapter(
                             kind: "reasoning",
                             delta: thoughtText,
                             rawHandled: true,
-                            ...(thoughtSig ? { signature: thoughtSig } : {}),
+                            ...(thoughtSig ? { signature: thoughtSig, blockEnd: true } : {}),
                         });
                         continue;
                     }
