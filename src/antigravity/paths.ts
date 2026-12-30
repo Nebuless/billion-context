@@ -88,9 +88,18 @@ export function isProxyLaneActive(env: NodeJS.ProcessEnv = process.env): boolean
 export function agyLog(level: "info" | "warn" | "error", msg: string, env: NodeJS.ProcessEnv = process.env): void {
     try {
         const logPath = resolveAgyLogPath(env);
-        fs.mkdirSync(path.dirname(logPath), { recursive: true });
+        const dir = path.dirname(logPath);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         const line = `${new Date().toISOString()} [${level.toUpperCase()}] ${msg}\n`;
-        fs.appendFileSync(logPath, line);
+        fs.appendFileSync(logPath, line, { encoding: "utf8", mode: 0o600 });
+        if (process.platform !== "win32") {
+            try {
+                fs.chmodSync(dir, 0o700);
+            } catch {}
+            try {
+                fs.chmodSync(logPath, 0o600);
+            } catch {}
+        }
     } catch {
         // Fail open: logging must never crash a hook or MCP server.
     }

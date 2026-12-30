@@ -28,6 +28,7 @@ import {
 } from "../src/antigravity/install.js";
 import { formatHandoffShellCommand, handlePreInvocation, resolveHandoffCommandPath } from "../src/antigravity/nudge.js";
 import { handlePostToolUse, isProtectedOrOwnTool } from "../src/antigravity/offload.js";
+import { agyLog } from "../src/antigravity/paths.js";
 import { generateAntigravityPluginBundle } from "../src/antigravity/plugin-bundle.js";
 import { AntigravityStore, ensureAntigravitySqliteEngine } from "../src/antigravity/store.js";
 import { mapStepsToCoreMessages, parseTranscriptLine, readTranscriptIncremental } from "../src/antigravity/transcript.js";
@@ -1862,6 +1863,77 @@ describe("Antigravity Critic Iter 1 Regressions", () => {
                 assert.equal(fs.statSync(dbPath).mode & 0o777, 0o600);
             } finally {
                 store2.close();
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("Codex P2: decompress toFile exports and agyLog use private 0600 permissions on Unix and refuse unsupported URI schemes", () => {
+        const dir = tmpDir("bili-agy-tofile-perms-");
+        try {
+            const dbPath = path.join(dir, "antigravity.db");
+            const store = AntigravityStore.open(dbPath);
+            try {
+                store.ensureConversation({
+                    conversationId: "export-conv-1",
+                    rootConversationId: "export-conv-1",
+                });
+                const saved = store.saveOffload({
+                    conversationId: "export-conv-1",
+                    stepIdx: 1,
+                    toolName: "read_file",
+                    originalText: "SENSITIVE_RESTORED_EXPORT_CONTENT",
+                    originalTokens: 40,
+                    stubTokens: 10,
+                    stubText: "[offloaded]",
+                });
+                const cfg = loadAntigravityConfig({ BILI_AGY_DATA_DIR: dir });
+
+                // Unsupported virtual URI scheme is refused cleanly without touching disk
+                const badUri = executeDecompressTool(
+                    store,
+                    "export-conv-1",
+                    { ref: saved.offloadRef, toFile: "local://virtual/export.txt" },
+                    cfg,
+                );
+                assert.equal(badUri.ok, false);
+                assert.match(badUri.text, /unsupported URI scheme/i);
+
+                // Fresh export file in a traversable directory uses 0600 on Unix
+                const exportPath = path.join(dir, "restored.txt");
+                const okRes = executeDecompressTool(
+                    store,
+                    "export-conv-1",
+                    { ref: saved.offloadRef, toFile: exportPath },
+                    cfg,
+                );
+                assert.equal(okRes.ok, true);
+                assert.equal(fs.readFileSync(exportPath, "utf8"), "SENSITIVE_RESTORED_EXPORT_CONTENT");
+                if (process.platform !== "win32") {
+                    assert.equal(fs.statSync(exportPath).mode & 0o777, 0o600);
+
+                    // Overwriting a pre-existing 0644 export also tightens to 0600
+                    fs.chmodSync(exportPath, 0o644);
+                    const okRes2 = executeDecompressTool(
+                        store,
+                        "export-conv-1",
+                        { ref: saved.offloadRef, toFile: exportPath },
+                        cfg,
+                    );
+                    assert.equal(okRes2.ok, true);
+                    assert.equal(fs.statSync(exportPath).mode & 0o777, 0o600);
+                }
+
+                // File logger creates antigravity-plugin.log with 0600 on Unix
+                agyLog("info", "permission check", { BILI_AGY_DATA_DIR: dir });
+                const logPath = path.join(dir, "antigravity-plugin.log");
+                assert.equal(fs.existsSync(logPath), true);
+                if (process.platform !== "win32") {
+                    assert.equal(fs.statSync(logPath).mode & 0o777, 0o600);
+                }
+            } finally {
+                store.close();
             }
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });

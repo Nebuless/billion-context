@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
     createCore,
     createInitialState,
@@ -410,16 +411,53 @@ export function executeDecompressTool(
     return formatDecompressOutput(body, args.toFile, `block ${blockId} (gen ${targetConv.generation}, tier ${block.tier})`);
 }
 
+function resolveExportTarget(target: string): { resolved?: string; error?: string } {
+    const uri = target.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\//);
+    if (uri && uri[1]!.length >= 2) {
+        const scheme = uri[1]!.toLowerCase();
+        if (scheme === "file") {
+            try {
+                return { resolved: fileURLToPath(new URL(target)) };
+            } catch (e) {
+                return { error: `decompress: malformed file:// URI "${target}" (${String(e)})` };
+            }
+        }
+        return { error: `decompress: unsupported URI scheme "${scheme}" in toFile "${target}" — pass a local filesystem path or file:// URI` };
+    }
+    return { resolved: path.resolve(target) };
+}
+
 function formatDecompressOutput(content: string, toFile: string | undefined, label: string): DecompressToolResult {
     if (toFile && toFile.trim().length > 0) {
-        const dest = path.resolve(toFile.trim());
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, content, "utf8");
-        return {
-            ok: true,
-            text: `Restored ${label} to ${dest} (${Buffer.byteLength(content, "utf8")} bytes).`,
-            outcome: "decompressed",
-        };
+        const target = resolveExportTarget(toFile.trim());
+        if (target.error || !target.resolved) {
+            return {
+                ok: false,
+                text: target.error ?? `decompress: invalid toFile "${toFile}"`,
+                outcome: "error",
+            };
+        }
+        const dest = target.resolved;
+        try {
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.writeFileSync(dest, content, { encoding: "utf8", mode: 0o600 });
+            if (process.platform !== "win32") {
+                try {
+                    fs.chmodSync(dest, 0o600);
+                } catch {}
+            }
+            return {
+                ok: true,
+                text: `Restored ${label} to ${dest} (${Buffer.byteLength(content, "utf8")} bytes).`,
+                outcome: "decompressed",
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                text: `decompress: could not write export to ${dest}: ${String(err)}`,
+                outcome: "error",
+            };
+        }
     }
     return {
         ok: true,
